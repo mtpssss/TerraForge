@@ -154,7 +154,7 @@ fn run(config_path: &Path) -> Result<(), String> {
                     emit_progress("dem", 24.0, "DEM elevation decoded and interpolated.");
                 }
                 Err(e) => {
-                    warnings.push(format!("DEM unavailable, using flat/fallback relief: {e}"));
+                    warnings.push(format!("Рельеф (AWS Terrarium DEM) не загрузился — использована плоская основа: {e}"));
                 }
             }
         }
@@ -173,32 +173,40 @@ fn run(config_path: &Path) -> Result<(), String> {
                     emit_progress("satellite", 38.0, "Satellite RGB palette sampled.");
                 }
                 Err(e) => {
-                    warnings.push(format!("Satellite imagery skipped: {e}"));
+                    warnings.push(format!("Спутниковые тайлы пропущены: {e}"));
                 }
             }
         }
 
         // 3. Fetch OpenStreetMap vector data
         if cfg.sources.use_overpass_osm {
-            emit_progress("osm", 44.0, "Querying OpenStreetMap Overpass API...");
+            emit_progress("osm", 44.0, "Querying OpenStreetMap Overpass API (6 mirrors)...");
             match sources::osm::fetch_osm_data(&client, &cfg.bbox, &geo, cache_dir.as_deref()) {
                 Ok(d) => {
+                    if d.buildings.is_empty() {
+                        warnings.push(
+                            "В OpenStreetMap не найдено контуров зданий для выбранной области — проверьте масштаб или выберите участок точнее.".to_string(),
+                        );
+                    }
                     emit_progress(
                         "osm",
                         56.0,
                         &format!(
-                            "Loaded {} buildings, {} roads, {} waterways, {} landuse polygons, {} point features.",
+                            "Loaded {} buildings, {} roads, {} waterways, {} landuse polygons, {} point features, {} POIs.",
                             d.buildings.len(),
                             d.roads.len(),
                             d.waterways.len() + d.water_polys.len(),
                             d.landuses.len(),
-                            d.nodes.len()
+                            d.nodes.len(),
+                            d.pois.len()
                         ),
                     );
                     osm_data = Some(d);
                 }
                 Err(e) => {
-                    warnings.push(format!("Overpass OSM unavailable, using procedural fallback: {e}"));
+                    warnings.push(format!(
+                        "OpenStreetMap (Overpass API) не ответил — здания, дороги и вода не загружены (повторите генерацию): {e}"
+                    ));
                 }
             }
         }

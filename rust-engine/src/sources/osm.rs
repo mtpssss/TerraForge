@@ -154,14 +154,18 @@ fn road_width_default(hw: &str) -> f64 {
     }
 }
 
-pub fn fetch_osm_data(
-    client: &Client,
-    bbox: &BoundingBox,
-    geo: &GeoTransform,
-    cache_dir: Option<&Path>,
-) -> Result<OsmData, String> {
-    let query = format!(
-        "[out:json][timeout:45];\
+const OVERPASS_ENDPOINTS: &[&str] = &[
+    "https://z.overpass-api.de/api/interpreter",
+    "https://overpass.openstreetmap.fr/api/interpreter",
+    "https://overpass-api.de/api/interpreter",
+    "https://lz4.overpass-api.de/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+];
+
+fn build_full_query(s: f64, w: f64, n: f64, e: f64) -> String {
+    format!(
+        "[out:json][timeout:25];\
         (\
           way[\"building\"]({s},{w},{n},{e});\
           way[\"building:part\"]({s},{w},{n},{e});\
@@ -186,70 +190,201 @@ pub fn fetch_osm_data(
           node[\"tourism\"~\"museum|hotel|attraction|viewpoint\"]({s},{w},{n},{e});\
           node[\"addr:housenumber\"]({s},{w},{n},{e});\
         );\
-        out body; >; out skel qt;",
-        s = bbox.south,
-        w = bbox.west,
-        n = bbox.north,
-        e = bbox.east
-    );
+        out body; >; out skel qt;"
+    )
+}
 
+fn build_core_query(s: f64, w: f64, n: f64, e: f64) -> String {
+    format!(
+        "[out:json][timeout:25];\
+        (\
+          way[\"building\"]({s},{w},{n},{e});\
+          way[\"building:part\"]({s},{w},{n},{e});\
+          relation[\"building\"]({s},{w},{n},{e});\
+          way[\"highway\"]({s},{w},{n},{e});\
+          way[\"railway\"]({s},{w},{n},{e});\
+          way[\"natural\"=\"water\"]({s},{w},{n},{e});\
+          way[\"waterway\"]({s},{w},{n},{e});\
+          node[\"shop\"]({s},{w},{n},{e});\
+          node[\"addr:housenumber\"]({s},{w},{n},{e});\
+        );\
+        out body; >; out skel qt;"
+    )
+}
+
+fn is_valid_overpass_value(val: &Value) -> bool {
+    if let Some(remark) = val.get("remark").and_then(|v| v.as_str()) {
+        let lower = remark.to_lowercase();
+        if lower.contains("runtime error")
+            || lower.contains("timed out")
+            || lower.contains("out of memory")
+            || lower.contains("too many requests")
+        {
+            return false;
+        }
+    }
+    val.get("elements").and_then(|v| v.as_array()).is_some()
+}
+
+fn try_fetch_overpass(client: &Client, query: &str) -> Result<Value, String> {
+    let mut last_err = String::new();
+    let per_ep_timeout = std::time::Duration::from_secs(20);
+    for (idx, ep) in OVERPASS_ENDPOINTS.iter().enumerate() {
+        let res = client
+            .post(*ep)
+            .timeout(per_ep_timeout)
+            .form(&[("data", query)])
+            .send();
+        match res {
+            Ok(resp) if resp.status().is_success() => {
+                match resp.text() {
+                    Ok(text) => match serde_json::from_str::<Value>(&text) {
+                        Ok(val) if is_valid_overpass_value(&val) => return Ok(val),
+                        Ok(val) => {
+                            let rem = val
+                                .get("remark")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("missing elements");
+                            last_err = format!("{ep} remark: {rem}");
+                        }
+                        Err(e) => {
+                            last_err = format!("{ep} invalid JSON: {e}");
+                        }
+                    },
+                    Err(e) => {
+                        last_err = format!("{ep} read error: {e}");
+                    }
+                }
+            }
+            Ok(resp) => {
+                let status = resp.status();
+                last_err = format!("{ep} HTTP {status}");
+                if matches!(status.as_u16(), 429 | 502 | 503 | 504) && idx + 1 < OVERPASS_ENDPOINTS.len() {
+                    std::thread::sleep(std::time::Duration::from_millis(350));
+                }
+            }
+            Err(e) => {
+                last_err = format!("{ep} error: {e}");
+            }
+        }
+    }
+    Err(last_err)
+}
+
+fn fetch_overpass_value(client: &Client, bbox: &BoundingBox) -> Result<Value, String> {
+    let full_q = build_full_query(bbox.south, bbox.west, bbox.north, bbox.east);
+    if let Ok(val) = try_fetch_overpass(client, &full_q) {
+        return Ok(val);
+    }
+
+    let core_q = build_core_query(bbox.south, bbox.west, bbox.north, bbox.east);
+    if let Ok(val) = try_fetch_overpass(client, &core_q) {
+        return Ok(val);
+    }
+
+    // Spatial 2x2 split fallback for large areas when single-bbox queries time out
+    let lat_span = (bbox.north - bbox.south).abs();
+    let lon_span = (bbox.east - bbox.west).abs();
+    if lat_span > 0.015 || lon_span > 0.025 {
+        let mid_lat = (bbox.south + bbox.north) * 0.5;
+        let mid_lon = (bbox.west + bbox.east) * 0.5;
+        let quads = [
+            (bbox.south, bbox.west, mid_lat, mid_lon),
+            (bbox.south, mid_lon, mid_lat, bbox.east),
+            (mid_lat, bbox.west, bbox.north, mid_lon),
+            (mid_lat, mid_lon, bbox.north, bbox.east),
+        ];
+        let mut seen = std::collections::HashSet::<(String, u64)>::new();
+        let mut merged = Vec::new();
+        let mut got_any = false;
+        let mut last_err = String::new();
+        for (qs, qw, qn, qe) in quads {
+            let qq = build_core_query(qs, qw, qn, qe);
+            match try_fetch_overpass(client, &qq) {
+                Ok(v) => {
+                    got_any = true;
+                    if let Some(arr) = v.get("elements").and_then(|x| x.as_array()) {
+                        for el in arr {
+                            let t = el.get("type").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                            let id = el.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                            if seen.insert((t, id)) {
+                                merged.push(el.clone());
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    last_err = e;
+                }
+            }
+        }
+        if got_any {
+            return Ok(serde_json::json!({ "elements": merged }));
+        }
+        return Err(format!("All Overpass endpoints and 2x2 split failed: {last_err}"));
+    }
+
+    Err("All Overpass endpoints failed (full & core queries)".to_string())
+}
+
+pub fn fetch_osm_data(
+    client: &Client,
+    bbox: &BoundingBox,
+    geo: &GeoTransform,
+    cache_dir: Option<&Path>,
+) -> Result<OsmData, String> {
     let cache_key = format!(
         "osm_{:.4}_{:.4}_{:.4}_{:.4}.json",
         bbox.south, bbox.west, bbox.north, bbox.east
     );
     let cache_path = cache_dir.map(|d| d.join(cache_key));
 
-    let raw_json = if let Some(ref p) = cache_path {
-        if p.exists() {
-            fs::read_to_string(p).ok()
+    let cached_val = cache_path.as_ref().and_then(|p| {
+        if !p.exists() {
+            return None;
+        }
+        let text = fs::read_to_string(p).ok()?;
+        let val = serde_json::from_str::<Value>(&text).ok()?;
+        let non_empty = val
+            .get("elements")
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false);
+        if is_valid_overpass_value(&val) && non_empty {
+            Some(val)
         } else {
+            let _ = fs::remove_file(p);
             None
         }
-    } else {
-        None
-    };
+    });
 
-    let json_text = match raw_json {
-        Some(t) => t,
+    let val = match cached_val {
+        Some(v) => v,
         None => {
-            let endpoints = [
-                "https://overpass-api.de/api/interpreter",
-                "https://overpass.kumi.systems/api/interpreter",
-            ];
-            let mut last_err = String::new();
-            let mut got = None;
-            for ep in endpoints {
-                match client.post(ep).form(&[("data", query.as_str())]).send() {
-                    Ok(resp) if resp.status().is_success() => {
-                        if let Ok(text) = resp.text() {
-                            got = Some(text);
-                            break;
-                        }
+            let v = fetch_overpass_value(client, bbox)?;
+            let non_empty = v
+                .get("elements")
+                .and_then(|x| x.as_array())
+                .map(|a| !a.is_empty())
+                .unwrap_or(false);
+            if non_empty {
+                if let Some(ref p) = cache_path {
+                    if let Some(parent) = p.parent() {
+                        fs::create_dir_all(parent).ok();
                     }
-                    Ok(resp) => {
-                        last_err = format!("{ep} returned HTTP {}", resp.status());
-                    }
-                    Err(e) => {
-                        last_err = format!("{ep} error: {e}");
+                    if let Ok(serialized) = serde_json::to_string(&v) {
+                        fs::write(p, serialized).ok();
                     }
                 }
             }
-            let text = got.ok_or_else(|| format!("All Overpass endpoints failed: {last_err}"))?;
-            if let Some(ref p) = cache_path {
-                if let Some(parent) = p.parent() {
-                    fs::create_dir_all(parent).ok();
-                }
-                fs::write(p, &text).ok();
-            }
-            text
+            v
         }
     };
 
-    parse_overpass_json(&json_text, geo)
+    parse_overpass_value(&val, geo)
 }
 
-fn parse_overpass_json(text: &str, geo: &GeoTransform) -> Result<OsmData, String> {
-    let val: Value = serde_json::from_str(text).map_err(|e| format!("Invalid Overpass JSON: {e}"))?;
+fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, String> {
     let elements = val
         .get("elements")
         .and_then(|v| v.as_array())

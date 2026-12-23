@@ -238,6 +238,12 @@ pub fn build_terrain(
                             polished_andesite_id
                         }
                     }
+                    "wetland" => match h % 7 {
+                        0 | 1 => bid,
+                        2 | 3 => moss_id,
+                        4 => podzol_id,
+                        _ => grass_id,
+                    },
                     "industrial" | "construction" => {
                         if h % 4 == 0 { andesite_id } else if h % 7 == 0 { coarse_dirt_id } else { bid }
                     }

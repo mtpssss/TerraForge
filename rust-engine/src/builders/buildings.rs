@@ -1008,6 +1008,37 @@ fn truncate_sign(s: &str, max_chars: usize) -> String {
     out
 }
 
+fn format_street_sign(s: &str) -> String {
+    let t = s.trim();
+    let lower = t.to_lowercase();
+    let abbrev = [
+        ("улица ", "ул. "),
+        ("проспект ", "пр. "),
+        ("переулок ", "пер. "),
+        ("площадь ", "пл. "),
+        ("бульвар ", "бул. "),
+        ("набережная ", "наб. "),
+        ("шоссе ", "ш. "),
+        ("проезд ", "пр-д "),
+        ("микрорайон ", "мкр. "),
+    ];
+    for (full, short) in abbrev {
+        let pchars = full.chars().count();
+        if lower.starts_with(full) {
+            let rest: String = t.chars().skip(pchars).collect();
+            return truncate_sign(&format!("{short}{rest}"), 15);
+        }
+        let suffix = format!(" {}", full.trim_end());
+        let schars = suffix.chars().count();
+        if lower.ends_with(&suffix) {
+            let keep = t.chars().count().saturating_sub(schars);
+            let stem: String = t.chars().take(keep).collect();
+            return truncate_sign(&format!("{short}{stem}"), 15);
+        }
+    }
+    truncate_sign(t, 15)
+}
+
 pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig) -> usize {
     if !cfg.buildings.enabled {
         return 0;
@@ -1084,7 +1115,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         let z0 = (min_z.floor() as i32).max(0);
         let x1 = (max_x.ceil() as i32).min(world.width as i32 - 1);
         let z1 = (max_z.ceil() as i32).min(world.length as i32 - 1);
-        if x1 <= x0 || z1 <= z0 {
+        if x1 < x0 || z1 < z0 {
             continue;
         }
 
@@ -1691,10 +1722,11 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
 
             // 9. Detailed Modular Roof Assembly
             let roof_y = top_y + 1;
-            if cfg.buildings.roof_shapes {
+            if cfg.buildings.roof_shapes && footprint.len() >= 6 {
                 let dx = (x as f64 - cx_f).abs() / half_span_x;
                 let dz = (z as f64 - cz_f).abs() / half_span_z;
-                let rh = ((b.roof_height_m.max(4.4) / scale).round() as i32).clamp(3, 14);
+                let raw_rh = ((b.roof_height_m.max(4.4) / scale).round() as i32).clamp(3, 14);
+                let rh = if fw <= 5 && fl <= 5 { raw_rh.min(2) } else { raw_rh };
 
                 match resolved_roof.as_str() {
                     "gabled" => {
@@ -1860,7 +1892,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         .to_string();
                     let line3 = matched_street
                         .as_deref()
-                        .map(|s| truncate_sign(s, 15))
+                        .map(format_street_sign)
                         .unwrap_or_default();
                     let line4 = matched_num
                         .as_deref()

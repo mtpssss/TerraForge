@@ -296,7 +296,11 @@ export const MapView: React.FC<MapViewProps> = ({
       // 1. Primary: Overpass API is_in() returns exact enclosing district / park / quarter / island polygons!
       const query = `[out:json][timeout:18];is_in(${lat.toFixed(6)},${lon.toFixed(6)})->.a;way(pivot.a)["landuse"~"residential|commercial|industrial|retail|forest"];way(pivot.a)["leisure"~"park|garden|nature_reserve"];relation(pivot.a)["boundary"="administrative"]["admin_level"~"^(6|7|8|9|10)$"];relation(pivot.a)["place"~"suburb|neighbourhood|quarter|district"];out geom;`;
       const endpoints = [
+        'https://z.overpass-api.de/api/interpreter',
+        'https://overpass.openstreetmap.fr/api/interpreter',
         'https://overpass-api.de/api/interpreter',
+        'https://lz4.overpass-api.de/api/interpreter',
+        'https://overpass.private.coffee/api/interpreter',
         'https://overpass.kumi.systems/api/interpreter',
       ];
 
@@ -344,11 +348,14 @@ export const MapView: React.FC<MapViewProps> = ({
       };
 
       for (const ep of endpoints) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 12000);
         try {
           const resp = await fetch(ep, {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
             body: `data=${encodeURIComponent(query)}`,
+            signal: ctrl.signal,
           });
           if (!resp.ok) continue;
           const json = await resp.json();
@@ -389,6 +396,8 @@ export const MapView: React.FC<MapViewProps> = ({
           if (candidates.length > 0) break;
         } catch {
           // try next Overpass mirror
+        } finally {
+          clearTimeout(timer);
         }
       }
 
