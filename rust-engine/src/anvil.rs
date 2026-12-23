@@ -8,18 +8,21 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Parse "minecraft:oak_stairs[facing=north,half=bottom]" into (Name, Properties map),
-/// remapping version-sensitive block IDs for older MC versions (1.18.2 - 1.20.1).
+/// remapping version-sensitive block IDs across MC 1.18.2 - 1.21.5.
 fn parse_block_state(s: &str, data_version: i32) -> NbtTag {
-    let remapped = if data_version < 3700 {
-        // Pre-1.20.3 uses "minecraft:grass" instead of "minecraft:short_grass"
-        if s == "minecraft:short_grass" {
-            "minecraft:grass"
-        } else {
-            s
-        }
-    } else {
-        s
+    let base = s.split('[').next().unwrap_or(s);
+    let props_part = s.find('[').map(|i| &s[i..]).unwrap_or("");
+    let remapped_base = match base {
+        "minecraft:short_grass" if data_version < 3700 => "minecraft:grass",
+        "minecraft:cherry_leaves" if data_version < 3463 => "minecraft:azalea_leaves",
+        "minecraft:cherry_log" if data_version < 3463 => "minecraft:birch_log",
+        "minecraft:mud" if data_version < 3105 => "minecraft:dirt",
+        "minecraft:mud_bricks" if data_version < 3105 => "minecraft:bricks",
+        "minecraft:ochre_froglight" if data_version < 3105 => "minecraft:glowstone",
+        _ => base,
     };
+    let remapped_owned = format!("{remapped_base}{props_part}");
+    let remapped = remapped_owned.as_str();
     let mut comp = NbtTag::compound();
     if let Some(bracket) = remapped.find('[') {
         let name = &remapped[..bracket];

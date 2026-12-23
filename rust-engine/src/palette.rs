@@ -217,6 +217,7 @@ pub fn roof_block_from_osm(material: Option<&str>, color: Option<&str>, seed: u6
 pub fn block_preview_rgb(block: &str) -> [u8; 3] {
     let base = block.split('[').next().unwrap_or(block);
     match base {
+        "minecraft:air" => [0, 0, 0],
         "minecraft:grass_block" => [109, 153, 67],
         "minecraft:moss_block" => [89, 109, 45],
         "minecraft:podzol" => [112, 75, 41],

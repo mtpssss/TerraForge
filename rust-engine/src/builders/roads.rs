@@ -84,15 +84,22 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
 
                     let t = (((px - ax) * ux + (pz - az) * uz) / seg_len).clamp(0.0, 1.0);
                     let road_y = if road.is_bridge && cfg.roads.bridges {
-                        (deck_y_a as f64 + (deck_y_b - deck_y_a) as f64 * t).round() as i32 + 1
+                        let base_deck = (deck_y_a as f64 + (deck_y_b - deck_y_a) as f64 * t).round() as i32;
+                        let local_surf = world.get_surface_y(x, z);
+                        base_deck.max(local_surf) + 2
                     } else {
                         world.get_surface_y(x, z)
                     };
 
-                    // Tunnel carving
+                    // Tunnel carving with concrete lining
                     if road.is_tunnel && cfg.roads.tunnels {
                         for cy in (road_y + 1)..=(road_y + 4) {
                             world.set_block_id(x, cy, z, air_id);
+                        }
+                        if d >= half_w - 0.6 {
+                            for cy in (road_y + 1)..=(road_y + 4) {
+                                world.set_block_id(x, cy, z, pillar_id);
+                            }
                         }
                         world.set_block_id(x, road_y + 5, z, pillar_id);
                     }
@@ -190,16 +197,22 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                             }
                         }
 
-                        // Bridge supports & railings
+                        // Bridge deck, railings & deep piers extending to solid riverbed
                         if road.is_bridge && cfg.roads.bridges {
                             world.set_block_id(x, road_y - 1, z, pillar_id);
                             if d >= half_w - 0.8 {
                                 world.set_block_id(x, road_y + 1, z, fence_id);
                             }
-                            if (along as i32).rem_euclid(12) == 0 && d >= half_w - 1.2 {
-                                let ground_y = world.get_surface_y(x, z);
-                                for py in (ground_y - 2)..(road_y - 1) {
+                            if (along as i32).rem_euclid(10) == 0 && d >= half_w - 1.2 {
+                                let mut py = road_y - 2;
+                                let min_pier_y = (road_y - 28).max(-60);
+                                while py >= min_pier_y {
+                                    let existing = world.block_name(world.get_block_id(x, py, z));
+                                    if existing != "minecraft:air" && !existing.contains("water") {
+                                        break;
+                                    }
                                     world.set_block_id(x, py, z, pillar_id);
+                                    py -= 1;
                                 }
                             }
                         }
@@ -213,7 +226,7 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                 }
             }
 
-            // Procedural streetlights along major roads
+            // Procedural streetlights along major roads (skip water & occupied blocks)
             if cfg.roads.streetlights && is_major && seg_len >= 6.0 {
                 let spacing = cfg.roads.streetlight_spacing.max(6) as f64;
                 let nx = -uz;
@@ -221,14 +234,17 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                 let mut dist_along = spacing * 0.5;
                 let mut side = 1.0;
                 while dist_along < seg_len {
-                    let lx = (ax + ux * dist_along + nx * (half_w + 0.8) * side).round() as i32;
-                    let lz = (az + uz * dist_along + nz * (half_w + 0.8) * side).round() as i32;
+                    let lx = (ax + ux * dist_along + nx * (half_w + 0.9) * side).round() as i32;
+                    let lz = (az + uz * dist_along + nz * (half_w + 0.9) * side).round() as i32;
                     if world.in_bounds_xz(lx, lz) {
                         let ly = world.get_surface_y(lx, lz);
-                        world.set_block(lx, ly + 1, lz, "minecraft:iron_bars");
-                        world.set_block(lx, ly + 2, lz, "minecraft:iron_bars");
-                        world.set_block(lx, ly + 3, lz, "minecraft:iron_bars");
-                        world.set_block(lx, ly + 4, lz, "minecraft:lantern");
+                        let ground_name = world.block_name(world.get_block_id(lx, ly, lz));
+                        if !ground_name.contains("water") && world.get_block_id(lx, ly + 1, lz) == 0 {
+                            world.set_block(lx, ly + 1, lz, "minecraft:iron_bars");
+                            world.set_block(lx, ly + 2, lz, "minecraft:iron_bars");
+                            world.set_block(lx, ly + 3, lz, "minecraft:iron_bars");
+                            world.set_block(lx, ly + 4, lz, "minecraft:lantern");
+                        }
                     }
                     dist_along += spacing;
                     side = -side;

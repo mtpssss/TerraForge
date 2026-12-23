@@ -8,22 +8,24 @@ fn place_tree(world: &mut VoxelWorld, x: i32, z: i32, species: usize, custom_sha
         return;
     }
     let sy = world.get_surface_y(x, z);
-    // Avoid placing trees inside buildings or water
+    // Avoid placing trees inside buildings, roads, rails, or water
     let top_name = world.block_name(world.get_block_id(x, sy, z)).to_string();
-    if top_name.contains("water") || top_name.contains("concrete") || top_name.contains("stone_bricks") {
+    let blocked = ["water", "concrete", "stone_bricks", "bricks", "terracotta", "planks", "cobblestone", "gravel", "smooth_stone", "andesite", "blackstone", "glass", "rail", "farmland"];
+    if blocked.iter().any(|k| top_name.contains(k)) {
         return;
     }
-    if world.get_block_id(x, sy + 1, z) != 0 {
+    if world.get_block_id(x, sy + 1, z) != 0 || world.get_block_id(x, sy + 2, z) != 0 {
         return;
     }
 
+    // ALWAYS use [persistent=true] on leaves so trees never decay in Minecraft!
     let (log, leaves, base_h) = match species % 6 {
-        0 => ("minecraft:oak_log", "minecraft:oak_leaves", 5),
-        1 => ("minecraft:birch_log", "minecraft:birch_leaves", 6),
-        2 => ("minecraft:spruce_log", "minecraft:spruce_leaves", 7),
-        3 => ("minecraft:dark_oak_log", "minecraft:dark_oak_leaves", 6),
-        4 => ("minecraft:cherry_log", "minecraft:cherry_leaves", 5),
-        _ => ("minecraft:acacia_log", "minecraft:acacia_leaves", 5),
+        0 => ("minecraft:oak_log", "minecraft:oak_leaves[persistent=true]", 5),
+        1 => ("minecraft:birch_log", "minecraft:birch_leaves[persistent=true]", 6),
+        2 => ("minecraft:spruce_log", "minecraft:spruce_leaves[persistent=true]", 8),
+        3 => ("minecraft:dark_oak_log", "minecraft:dark_oak_leaves[persistent=true]", 6),
+        4 => ("minecraft:cherry_log", "minecraft:cherry_leaves[persistent=true]", 5),
+        _ => ("minecraft:acacia_log", "minecraft:acacia_leaves[persistent=true]", 5),
     };
 
     let h = hash2d(x, z, seed);
@@ -114,8 +116,11 @@ pub fn build_vegetation(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationC
             let z1 = (max_z.ceil() as i32).min(world.length as i32 - 1);
 
             let grass_id = world.intern_block("minecraft:short_grass");
+            let fern_id = world.intern_block("minecraft:fern");
             let poppy_id = world.intern_block("minecraft:poppy");
             let dandelion_id = world.intern_block("minecraft:dandelion");
+            let cornflower_id = world.intern_block("minecraft:cornflower");
+            let daisy_id = world.intern_block("minecraft:oxeye_daisy");
 
             for z in z0..=z1 {
                 for x in x0..=x1 {
@@ -134,13 +139,20 @@ pub fn build_vegetation(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationC
                         place_tree(world, jx, jz, sp, cfg.vegetation.custom_tree_shapes, cfg.seed);
                     } else if cfg.vegetation.grass_and_flowers {
                         let sy = world.get_surface_y(x, z);
-                        if world.get_block_id(x, sy + 1, z) == 0 && world.block_name(world.get_block_id(x, sy, z)) == "minecraft:grass_block" {
-                            if h % 7 == 0 {
+                        let ground = world.block_name(world.get_block_id(x, sy, z));
+                        if world.get_block_id(x, sy + 1, z) == 0 && (ground == "minecraft:grass_block" || ground == "minecraft:moss_block") {
+                            if is_forest && h % 11 == 0 {
+                                world.set_block_id(x, sy + 1, z, fern_id);
+                            } else if h % 7 == 0 {
                                 world.set_block_id(x, sy + 1, z, grass_id);
                             } else if h % 43 == 0 {
                                 world.set_block_id(x, sy + 1, z, poppy_id);
                             } else if h % 59 == 0 {
                                 world.set_block_id(x, sy + 1, z, dandelion_id);
+                            } else if h % 83 == 0 {
+                                world.set_block_id(x, sy + 1, z, cornflower_id);
+                            } else if h % 101 == 0 {
+                                world.set_block_id(x, sy + 1, z, daisy_id);
                             }
                         }
                     }

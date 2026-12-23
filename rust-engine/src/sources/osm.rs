@@ -10,6 +10,8 @@ use std::path::Path;
 pub struct OsmBuilding {
     pub id: u64,
     pub polygon: Vec<(f64, f64)>, // (x, z) in block coords
+    pub holes: Vec<Vec<(f64, f64)>>, // courtyard inner rings
+    pub is_part: bool,
     pub height_m: f64,
     pub levels: u32,
     pub roof_levels: u32,
@@ -40,6 +42,7 @@ pub struct OsmRoad {
 #[derive(Debug, Clone)]
 pub struct OsmRailway {
     pub points: Vec<(f64, f64)>,
+    #[allow(dead_code)]
     pub rail_type: String,
 }
 
@@ -53,6 +56,7 @@ pub struct OsmWaterPoly {
 pub struct OsmWaterway {
     pub points: Vec<(f64, f64)>,
     pub width_m: f64,
+    #[allow(dead_code)]
     pub waterway_type: String,
 }
 
@@ -321,6 +325,7 @@ fn parse_overpass_json(text: &str, geo: &GeoTransform) -> Result<OsmData, String
         let get = |k: &str| tags.get(k).and_then(|v| v.as_str());
 
         if let Some(btype) = get("building").or_else(|| get("building:part")) {
+            let is_part = get("building:part").is_some() && get("building").is_none();
             if pts.len() >= 3 {
                 let levels = get("building:levels")
                     .and_then(parse_number)
@@ -347,6 +352,8 @@ fn parse_overpass_json(text: &str, geo: &GeoTransform) -> Result<OsmData, String
                 data.buildings.push(OsmBuilding {
                     id: wid,
                     polygon: pts,
+                    holes: Vec::new(),
+                    is_part,
                     height_m,
                     levels,
                     roof_levels,
@@ -462,7 +469,51 @@ fn parse_overpass_json(text: &str, geo: &GeoTransform) -> Result<OsmData, String
         }
     }
 
-    // Third pass: multipolygon building relations (large courtyards, landmarks, complexes)
+    // Third pass: multipolygon building relations with stitched outer rings & inner courtyard holes!
+    let stitch_rings = |segments: Vec<Vec<(f64, f64)>>| -> Vec<Vec<(f64, f64)>> {
+        let mut remaining = segments;
+        let mut rings = Vec::new();
+        let eps_sq = 0.04; // ~0.2 block tolerance
+        let dist_sq = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2);
+
+        while let Some(mut cur) = remaining.pop() {
+            if cur.len() < 2 {
+                continue;
+            }
+            let mut progressed = true;
+            while progressed {
+                progressed = false;
+                if cur.len() >= 4 && dist_sq(*cur.first().unwrap(), *cur.last().unwrap()) <= eps_sq {
+                    break;
+                }
+                let end = *cur.last().unwrap();
+                if let Some((idx, rev)) = remaining.iter().enumerate().find_map(|(i, seg)| {
+                    if seg.is_empty() {
+                        return None;
+                    }
+                    if dist_sq(end, seg[0]) <= eps_sq {
+                        Some((i, false))
+                    } else if dist_sq(end, *seg.last().unwrap()) <= eps_sq {
+                        Some((i, true))
+                    } else {
+                        None
+                    }
+                }) {
+                    let mut seg = remaining.swap_remove(idx);
+                    if rev {
+                        seg.reverse();
+                    }
+                    cur.extend(seg.into_iter().skip(1));
+                    progressed = true;
+                }
+            }
+            if cur.len() >= 3 {
+                rings.push(cur);
+            }
+        }
+        rings
+    };
+
     for el in elements {
         if el.get("type").and_then(|v| v.as_str()) != Some("relation") {
             continue;
@@ -476,16 +527,17 @@ fn parse_overpass_json(text: &str, geo: &GeoTransform) -> Result<OsmData, String
             Some(b) => b,
             None => continue,
         };
+        let is_part = get("building:part").is_some() && get("building").is_none();
         let members = match el.get("members").and_then(|v| v.as_array()) {
             Some(m) => m,
             None => continue,
         };
         let rid = el.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+
+        let mut outer_segs = Vec::new();
+        let mut inner_segs = Vec::new();
         for m in members {
             if m.get("type").and_then(|v| v.as_str()) != Some("way") {
-                continue;
-            }
-            if m.get("role").and_then(|v| v.as_str()) != Some("outer") {
                 continue;
             }
             let wid = match m.get("ref").and_then(|v| v.as_u64()) {
@@ -493,25 +545,38 @@ fn parse_overpass_json(text: &str, geo: &GeoTransform) -> Result<OsmData, String
                 None => continue,
             };
             let pts = match way_coords.get(&wid) {
-                Some(p) if p.len() >= 3 => p.clone(),
+                Some(p) if p.len() >= 2 => p.clone(),
                 _ => continue,
             };
-            let levels = get("building:levels")
-                .and_then(parse_number)
-                .map(|v| v.round().clamp(1.0, 160.0) as u32)
-                .unwrap_or(0);
-            let roof_levels = get("roof:levels")
-                .and_then(parse_number)
-                .map(|v| v.round().clamp(0.0, 10.0) as u32)
-                .unwrap_or(0);
-            let min_level = get("building:min_level")
-                .and_then(parse_number)
-                .map(|v| v.round().clamp(0.0, 80.0) as u32)
-                .unwrap_or(0);
-            let explicit_roof = get("roof:shape");
+            match m.get("role").and_then(|v| v.as_str()) {
+                Some("inner") => inner_segs.push(pts),
+                Some("outer") | Some("") => outer_segs.push(pts),
+                _ => {}
+            }
+        }
+
+        let outer_rings = stitch_rings(outer_segs);
+        let inner_rings = stitch_rings(inner_segs);
+        let levels = get("building:levels")
+            .and_then(parse_number)
+            .map(|v| v.round().clamp(1.0, 160.0) as u32)
+            .unwrap_or(0);
+        let roof_levels = get("roof:levels")
+            .and_then(parse_number)
+            .map(|v| v.round().clamp(0.0, 10.0) as u32)
+            .unwrap_or(0);
+        let min_level = get("building:min_level")
+            .and_then(parse_number)
+            .map(|v| v.round().clamp(0.0, 80.0) as u32)
+            .unwrap_or(0);
+        let explicit_roof = get("roof:shape");
+
+        for (oi, pts) in outer_rings.into_iter().enumerate() {
             data.buildings.push(OsmBuilding {
-                id: rid.wrapping_add(wid),
+                id: rid.wrapping_add(oi as u64),
                 polygon: pts,
+                holes: if oi == 0 { inner_rings.clone() } else { Vec::new() },
+                is_part,
                 height_m: get("height").and_then(parse_height_meters).unwrap_or(0.0),
                 levels,
                 roof_levels,
@@ -532,6 +597,9 @@ fn parse_overpass_json(text: &str, geo: &GeoTransform) -> Result<OsmData, String
             });
         }
     }
+
+    // Sort buildings: parent outlines FIRST, detailed building:part volumes layered cleanly on top
+    data.buildings.sort_by_key(|b| if b.is_part { 1u8 } else { 0u8 });
 
     Ok(data)
 }

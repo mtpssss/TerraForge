@@ -80,8 +80,11 @@ pub fn build_terrain(
 
             let h = hash2d(x as i32, z as i32, cfg.seed);
 
-            // Determine top block from elevation, slope, or satellite RGB
-            let top_block_id = if cfg.elevation.enabled && elev[idx] >= cfg.elevation.snow_line_meters {
+            // Determine top block from elevation (feathered snow line), slope, or satellite RGB
+            let snow_jitter = ((h % 100) as f64 - 50.0) * 0.9;
+            let top_block_id = if cfg.elevation.enabled
+                && elev[idx] + snow_jitter >= cfg.elevation.snow_line_meters
+            {
                 snow_id
             } else if slope >= cfg.elevation.cliff_rock_slope {
                 if h % 4 == 0 { gravel_id } else if h % 3 == 0 { andesite_id } else { stone_id }
@@ -139,8 +142,29 @@ pub fn build_terrain(
         }
     }
 
-    // Apply OSM landuse surface overrides
-    for lu in &osm.landuses {
+    // Sort landuse polygons so small detailed overlays (pitches, plazas, parking, gardens)
+    // ALWAYS render on top of large background zones (residential, forest, commercial).
+    let mut lu_indices: Vec<usize> = (0..osm.landuses.len()).collect();
+    lu_indices.sort_by_key(|&i| match osm.landuses[i].kind.as_str() {
+        "residential" | "commercial" | "retail" | "industrial" | "farmland" => 0u8,
+        "forest" | "wood" | "scrub" | "wetland" | "bare_rock" | "scree" | "quarry" => 1u8,
+        "park" | "meadow" | "grass" | "grassland" | "cemetery" | "construction" => 2u8,
+        "sand" | "beach" => 3u8,
+        _ => 4u8,
+    });
+
+    let moss_id = world.intern_block("minecraft:moss_block");
+    let podzol_id = world.intern_block("minecraft:podzol");
+    let coarse_dirt_id = world.intern_block("minecraft:coarse_dirt");
+    let sandstone_id = world.intern_block("minecraft:sandstone");
+    let stone_bricks_id = world.intern_block("minecraft:stone_bricks");
+    let polished_andesite_id = world.intern_block("minecraft:polished_andesite");
+    let wheat_id = world.intern_block("minecraft:wheat[age=7]");
+    let white_conc = world.intern_block("minecraft:white_concrete");
+
+    // Apply OSM landuse surface overrides with natural multi-block texture variation
+    for lu_idx in lu_indices {
+        let lu = &osm.landuses[lu_idx];
         let (min_x, min_z, max_x, max_z) = polygon_bbox(&lu.polygon);
         let x0 = (min_x.floor() as i32).max(0);
         let z0 = (min_z.floor() as i32).max(0);
@@ -167,8 +191,6 @@ pub fn build_terrain(
         };
 
         let bid = world.intern_block(block_name);
-        let wheat_id = world.intern_block("minecraft:wheat[age=7]");
-        let white_conc = world.intern_block("minecraft:white_concrete");
 
         for z in z0..=z1 {
             for x in x0..=x1 {
@@ -193,7 +215,35 @@ pub fn build_terrain(
                     continue;
                 }
 
-                world.set_block_id(x, sy, z, bid);
+                // Natural multi-block surface dithering
+                let varied_bid = match lu.kind.as_str() {
+                    "forest" | "wood" => match h % 11 {
+                        0 => podzol_id,
+                        1 => coarse_dirt_id,
+                        2 => moss_id,
+                        _ => bid,
+                    },
+                    "park" | "garden" | "meadow" | "grass" | "grassland" => {
+                        if h % 7 == 0 { moss_id } else { bid }
+                    }
+                    "sand" | "beach" => {
+                        if h % 13 == 0 { sandstone_id } else { bid }
+                    }
+                    "marketplace" | "pedestrian" | "plaza" => {
+                        if (x + z) % 2 == 0 {
+                            bid
+                        } else if h % 5 == 0 {
+                            stone_bricks_id
+                        } else {
+                            polished_andesite_id
+                        }
+                    }
+                    "industrial" | "construction" => {
+                        if h % 4 == 0 { andesite_id } else if h % 7 == 0 { coarse_dirt_id } else { bid }
+                    }
+                    _ => bid,
+                };
+                world.set_block_id(x, sy, z, varied_bid);
 
                 // Farmland crops
                 if lu.kind == "farmland" && cfg.vegetation.crop_farmland {

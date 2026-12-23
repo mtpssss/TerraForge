@@ -253,7 +253,11 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         let mut footprint = Vec::new();
         for z in z0..=z1 {
             for x in x0..=x1 {
-                if point_in_polygon(x as f64 + 0.5, z as f64 + 0.5, &b.polygon) {
+                let px = x as f64 + 0.5;
+                let pz = z as f64 + 0.5;
+                if point_in_polygon(px, pz, &b.polygon)
+                    && !b.holes.iter().any(|h| point_in_polygon(px, pz, h))
+                {
                     let sy = world.get_surface_y(x, z);
                     elevs.push(sy);
                     if sy < low_y { low_y = sy; }
@@ -450,12 +454,20 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     let rel_y = y - start_y;
                     let is_floor_band = rel_y % level_h == 0;
 
-                    if is_door_col && rel_y == 0 {
-                        world.set_block_id(x, y, z, door_lower_id);
-                        continue;
-                    }
-                    if is_door_col && rel_y == 1 {
-                        world.set_block_id(x, y, z, door_upper_id);
+                    if is_door_col && (rel_y == 0 || rel_y == 1) {
+                        let facing = if out_s {
+                            "south"
+                        } else if out_n {
+                            "north"
+                        } else if out_e {
+                            "east"
+                        } else {
+                            "west"
+                        };
+                        let half = if rel_y == 0 { "lower" } else { "upper" };
+                        let door_str = format!("minecraft:dark_oak_door[facing={facing},half={half}]");
+                        let _ = (door_lower_id, door_upper_id);
+                        world.set_block(x, y, z, &door_str);
                         continue;
                     }
 
@@ -520,23 +532,53 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
 
                 match resolved_roof.as_str() {
                     "gabled" => {
-                        let d = if half_span_x >= half_span_z { dz } else { dx };
+                        let along_x = half_span_x >= half_span_z;
+                        let d = if along_x { dz } else { dx };
+                        let is_gable_end = if along_x { out_w || out_e } else { out_n || out_s };
                         let extra = ((1.0 - d) * rh as f64).round() as i32;
-                        for ry in roof_y..=(roof_y + extra).min(315) {
-                            world.set_block_id(x, ry, z, roof_id);
+                        let top_ry = (roof_y + extra).min(315);
+                        if is_gable_end && top_ry > roof_y {
+                            // Keep authentic triangular gable end wall with roof cap on top!
+                            for ry in roof_y..top_ry {
+                                world.set_block_id(x, ry, z, wall_id);
+                            }
+                            world.set_block_id(x, top_ry, z, roof_id);
+                        } else {
+                            // Hollow attic under sloped roof cap
+                            if top_ry > roof_y {
+                                for ry in roof_y..top_ry {
+                                    world.set_block_id(x, ry, z, air_id);
+                                }
+                            }
+                            world.set_block_id(x, top_ry, z, roof_id);
+                            if top_ry > roof_y {
+                                world.set_block_id(x, top_ry - 1, z, roof_id);
+                            }
                         }
                     }
                     "hipped" | "pyramidal" => {
                         let d = dx.max(dz);
                         let extra = ((1.0 - d) * rh as f64).round() as i32;
-                        for ry in roof_y..=(roof_y + extra).min(315) {
+                        let top_ry = (roof_y + extra).min(315);
+                        if top_ry > roof_y + 1 {
+                            for ry in roof_y..(top_ry - 1) {
+                                world.set_block_id(x, ry, z, air_id);
+                            }
+                        }
+                        for ry in (top_ry - 1).max(roof_y)..=top_ry {
                             world.set_block_id(x, ry, z, roof_id);
                         }
                     }
                     "dome" => {
                         let r2 = dx * dx + dz * dz;
                         let extra = ((1.0 - r2).max(0.0).sqrt() * rh as f64).round() as i32;
-                        for ry in roof_y..=(roof_y + extra).min(315) {
+                        let top_ry = (roof_y + extra).min(315);
+                        if top_ry > roof_y + 1 {
+                            for ry in roof_y..(top_ry - 1) {
+                                world.set_block_id(x, ry, z, air_id);
+                            }
+                        }
+                        for ry in (top_ry - 1).max(roof_y)..=top_ry {
                             world.set_block_id(x, ry, z, roof_id);
                         }
                     }

@@ -130,6 +130,8 @@ pub fn generate_procedural_scene(width: usize, length: usize, seed: u64) -> (Vec
                     (bx + bw, bz + bh),
                     (bx, bz + bh),
                 ],
+                holes: Vec::new(),
+                is_part: false,
                 height_m: 0.0,
                 levels,
                 roof_levels: 0,

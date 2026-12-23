@@ -4,6 +4,7 @@ use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::Compression;
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub enum NbtTag {
     Byte(i8),
     Short(i16),

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 pub const MIN_Y: i32 = -64;
 pub const MAX_Y: i32 = 319;
+#[allow(dead_code)]
 pub const WORLD_HEIGHT: usize = 384;
 
 /// Compact block-state voxel buffer with string interning and per-column biomes & heightmap.

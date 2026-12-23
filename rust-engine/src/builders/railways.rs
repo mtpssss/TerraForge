@@ -20,10 +20,18 @@ pub fn build_railways(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCon
                 return;
             }
             let sy = world.get_surface_y(x, z);
-            // Ballast bed
+            // Clear headroom above track so rails are never buried inside hills
+            for cy in (sy + 1)..=(sy + 4) {
+                world.set_block_id(x, cy, z, 0);
+            }
+            // Ballast bed with solid foundation over shallow water
             for oz in -1..=1 {
                 for ox in -1..=1 {
                     if world.in_bounds_xz(x + ox, z + oz) {
+                        let existing = world.block_name(world.get_block_id(x + ox, sy, z + oz));
+                        if existing.contains("water") {
+                            world.set_block(x + ox, sy - 1, z + oz, "minecraft:stone_bricks");
+                        }
                         world.set_block_id(x + ox, sy, z + oz, gravel_id);
                     }
                 }

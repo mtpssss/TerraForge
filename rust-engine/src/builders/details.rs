@@ -8,10 +8,10 @@ pub fn build_details(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConf
         return;
     }
 
-    // Barriers: fences, walls, hedges, tree rows
+    // Barriers: fences, walls, hedges (persistent leaves prevent decay!)
     let fence_id = world.intern_block("minecraft:oak_fence");
     let wall_id = world.intern_block("minecraft:stone_brick_wall");
-    let hedge_id = world.intern_block("minecraft:azalea_leaves");
+    let hedge_id = world.intern_block("minecraft:azalea_leaves[persistent=true]");
 
     for bar in &osm.barriers {
         let bid = match bar.kind.as_str() {
