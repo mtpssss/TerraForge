@@ -258,39 +258,149 @@ export const MapView: React.FC<MapViewProps> = ({
 
   const fetchOsmZoneAt = async (lat: number, lon: number) => {
     setZoneLoading(true);
-    setZoneHint('Поиск границ района / объекта...');
+    setZoneHint('Загрузка границ района из OpenStreetMap...');
+
+    const applyPolygon = (ring: [number, number][], label?: string) => {
+      const nb = bboxFromPolygon(ring);
+      onSelectionChangeRef.current(nb, ring);
+      const cleanLabel = label?.split(',')[0]?.trim();
+      if (cleanLabel && cleanLabel.length <= 32) {
+        onWorldNameChangeRef.current(cleanLabel);
+      }
+      setZoneHint(`Выбрано: ${cleanLabel || 'район'} (${ring.length} точек)`);
+      mapRef.current?.fitBounds(
+        [
+          [nb.south, nb.west],
+          [nb.north, nb.east],
+        ],
+        { padding: [60, 60] },
+      );
+      setDrawActive(false);
+    };
+
     try {
-      // Try district/neighborhood zoom first, then broader/closer if no polygon returned
-      const zooms = [14, 16, 12];
-      for (const z of zooms) {
-        const resp = await fetch(
-          `https://nominatim.openstreetmap.org/reverse?format=jsonv2&polygon_geojson=1&accept-language=ru&zoom=${z}&lat=${lat}&lon=${lon}`,
-        );
+      // 1. Primary: Overpass API is_in() returns exact enclosing district / park / quarter / island polygons!
+      const query = `[out:json][timeout:18];is_in(${lat.toFixed(6)},${lon.toFixed(6)})->.a;way(pivot.a)["landuse"~"residential|commercial|industrial|retail|forest"];way(pivot.a)["leisure"~"park|garden|nature_reserve"];relation(pivot.a)["boundary"="administrative"]["admin_level"~"^(6|7|8|9|10)$"];relation(pivot.a)["place"~"suburb|neighbourhood|quarter|district"];out geom;`;
+      const endpoints = [
+        'https://overpass-api.de/api/interpreter',
+        'https://overpass.kumi.systems/api/interpreter',
+      ];
+
+      interface Candidate {
+        ring: [number, number][];
+        area: number;
+        name: string;
+        priority: number;
+      }
+      const candidates: Candidate[] = [];
+
+      const stitchOverpass = (segs: [number, number][][]): [number, number][] | null => {
+        const rem = segs.filter((s) => s.length >= 2).map((s) => [...s]);
+        if (rem.length === 0) return null;
+        let cur = rem.pop()!;
+        const d2 = (a: [number, number], b: [number, number]) =>
+          (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
+        let moved = true;
+        while (moved) {
+          moved = false;
+          if (cur.length >= 4 && d2(cur[0], cur[cur.length - 1]) < 1e-7) break;
+          const end = cur[cur.length - 1];
+          for (let i = 0; i < rem.length; i++) {
+            const s = rem[i];
+            if (d2(end, s[0]) < 1e-6) {
+              cur = cur.concat(s.slice(1));
+              rem.splice(i, 1);
+              moved = true;
+              break;
+            } else if (d2(end, s[s.length - 1]) < 1e-6) {
+              cur = cur.concat(s.reverse().slice(1));
+              rem.splice(i, 1);
+              moved = true;
+              break;
+            }
+          }
+        }
+        return cur.length >= 3 ? cur : null;
+      };
+
+      const downsample = (pts: [number, number][], maxPts = 180): [number, number][] => {
+        if (pts.length <= maxPts) return pts;
+        const step = Math.ceil(pts.length / maxPts);
+        return pts.filter((_, idx) => idx % step === 0);
+      };
+
+      for (const ep of endpoints) {
+        try {
+          const resp = await fetch(ep, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+            body: `data=${encodeURIComponent(query)}`,
+          });
+          if (!resp.ok) continue;
+          const json = await resp.json();
+          const elements: Array<{
+            type: string;
+            tags?: Record<string, string>;
+            geometry?: Array<{ lat: number; lon: number }>;
+            members?: Array<{ type: string; role: string; geometry?: Array<{ lat: number; lon: number }> }>;
+          }> = json?.elements || [];
+
+          for (const el of elements) {
+            let ring: [number, number][] | null = null;
+            if (el.type === 'way' && el.geometry && el.geometry.length >= 3) {
+              ring = el.geometry.map((g) => [Number(g.lat.toFixed(6)), Number(g.lon.toFixed(6))]);
+            } else if (el.type === 'relation' && el.members) {
+              const outers = el.members
+                .filter((m) => m.type === 'way' && (m.role === 'outer' || m.role === '') && m.geometry)
+                .map((m) => m.geometry!.map((g): [number, number] => [Number(g.lat.toFixed(6)), Number(g.lon.toFixed(6))]));
+              ring = stitchOverpass(outers);
+            }
+            if (!ring || ring.length < 3) continue;
+            const nb = bboxFromPolygon(ring);
+            const spanLat = Math.abs(nb.north - nb.south);
+            const spanLon = Math.abs(nb.east - nb.west);
+            // Skip country/huge-region polygons and tiny 10m specks
+            if (spanLat > 0.25 || spanLon > 0.35 || (spanLat < 0.0005 && spanLon < 0.0005)) continue;
+            const area = spanLat * spanLon;
+            const tags = el.tags || {};
+            const isAdmin = tags.boundary === 'administrative' || Boolean(tags.place);
+            const name = tags['name:ru'] || tags.name || tags.leisure || tags.landuse || 'Район';
+            candidates.push({
+              ring: downsample(ring),
+              area,
+              name,
+              priority: isAdmin ? 0 : 1,
+            });
+          }
+          if (candidates.length > 0) break;
+        } catch {
+          // try next Overpass mirror
+        }
+      }
+
+      if (candidates.length > 0) {
+        // Prefer compact administrative district/suburb first, then parks/quarters
+        candidates.sort((a, b) => a.priority - b.priority || a.area - b.area);
+        applyPolygon(candidates[0].ring, candidates[0].name);
+        return;
+      }
+
+      // 2. Fallback: Nominatim reverse geocode (zoom=12/10 for administrative district polygon)
+      const resp = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&polygon_geojson=1&accept-language=ru&zoom=12&lat=${lat}&lon=${lon}`,
+      );
+      if (resp.ok) {
         const data: NominatimResult = await resp.json();
         const ring = extractGeoJsonOuterRing(data.geojson);
         if (ring && ring.length >= 3) {
-          const nb = bboxFromPolygon(ring);
-          const spanLat = Math.abs(nb.north - nb.south);
-          if (spanLat <= 0.08) {
-            onSelectionChangeRef.current(nb, ring);
-            const label = data.name || data.display_name?.split(',')[0]?.trim();
-            if (label && label.length <= 28) onWorldNameChangeRef.current(label);
-            setZoneHint(`Выбрано: ${label || 'зона'} (${ring.length} точек)`);
-            mapRef.current?.fitBounds(
-              [
-                [nb.south, nb.west],
-                [nb.north, nb.east],
-              ],
-              { padding: [60, 60] },
-            );
-            setDrawActive(false);
-            return;
-          }
+          applyPolygon(ring, data.name || data.display_name);
+          return;
         }
       }
-      setZoneHint('Не найден компактный полигон района — попробуйте другой участок или «Обводку».');
+
+      setZoneHint('Не найден полигон района — кликните ближе к центру квартала или используйте «Обводку».');
     } catch {
-      setZoneHint('Ошибка запроса к OpenStreetMap Nominatim.');
+      setZoneHint('Не удалось загрузить границы района (проверьте интернет).');
     } finally {
       setZoneLoading(false);
     }
