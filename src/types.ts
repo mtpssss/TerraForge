@@ -20,6 +20,19 @@ export type McVersion =
 
 export type SelectionMode = 'rect' | 'circle' | 'polygon' | 'zone';
 
+export interface BlockPaletteSettings {
+  override_osm_materials: boolean;
+  wall_block: string;
+  roof_block: string;
+  window_block: string;
+  road_block: string;
+  sidewalk_block: string;
+  ground_block: string;
+  plinth_block: string;
+  floor_block: string;
+  default_roof_style: 'auto' | 'gabled' | 'hipped' | 'flat' | 'dome';
+}
+
 export interface GenerationConfig {
   world_name: string;
   output_dir: string;
@@ -133,6 +146,8 @@ export interface GenerationConfig {
     write_icon: boolean;
     keep_raw_cache: boolean;
   };
+
+  palette: BlockPaletteSettings;
 }
 
 export interface GenerationResult {

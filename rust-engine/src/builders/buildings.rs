@@ -118,23 +118,51 @@ fn infer_levels_from_type_and_area(
     }
 }
 
-/// Infer authentic roof shape when OSM doesn't specify roof:shape
-fn infer_roof_shape(b: &OsmBuilding, area_m2: f64) -> String {
+/// Infer authentic roof shape when OSM doesn't specify roof:shape (avoids turning everything flat!)
+fn infer_roof_shape(b: &OsmBuilding, area_m2: f64, default_style: &str) -> String {
     if b.has_explicit_roof_shape {
         return b.roof_shape.clone();
     }
+    if default_style != "auto" && !default_style.is_empty() {
+        return default_style.to_string();
+    }
+    let h = b.id.wrapping_mul(2654435761) % 100;
     match b.building_type.as_str() {
         "house" | "detached" | "semidetached_house" | "bungalow" | "terrace" | "cabin" | "hut"
-        | "shed" => "gabled".to_string(),
-        "villa" | "school" | "kindergarten" => "hipped".to_string(),
+        | "shed" => if h < 70 { "gabled" } else { "hipped" }.to_string(),
+        "villa" | "school" | "kindergarten" | "civic" | "public" | "townhall" => "hipped".to_string(),
         "church" | "cathedral" | "chapel" => "gabled".to_string(),
         "mosque" | "synagogue" => "dome".to_string(),
         "tower" | "water_tower" => "pyramidal".to_string(),
-        "garage" | "garages" | "industrial" | "warehouse" | "office" | "commercial" | "mall"
-        | "supermarket" | "apartments" => "flat".to_string(),
+        "garage" | "garages" | "industrial" | "warehouse" | "hangar" => {
+            if h < 45 { "gabled" } else { "flat" }.to_string()
+        }
+        "office" | "commercial" | "mall" | "supermarket" => "flat".to_string(),
+        "apartments" | "residential" | "dormitory" => {
+            if h < 45 {
+                "hipped"
+            } else if h < 75 {
+                "gabled"
+            } else {
+                "flat"
+            }
+            .to_string()
+        }
         _ => {
-            if area_m2 < 160.0 {
-                "gabled".to_string()
+            // Generic "building=yes" — rich mix so neighborhoods never look flat and lifeless!
+            if area_m2 < 240.0 {
+                if h < 60 { "gabled" } else { "hipped" }.to_string()
+            } else if area_m2 < 750.0 {
+                if h < 45 {
+                    "hipped"
+                } else if h < 78 {
+                    "gabled"
+                } else {
+                    "flat"
+                }
+                .to_string()
+            } else if h < 35 {
+                "hipped".to_string()
             } else {
                 "flat".to_string()
             }
@@ -148,12 +176,32 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
     }
 
     let scale = cfg.scale_meters_per_block.max(0.25);
-    let glass_id = world.intern_block("minecraft:light_gray_stained_glass");
-    let tinted_glass_id = world.intern_block("minecraft:gray_stained_glass");
-    let modern_glass_id = world.intern_block("minecraft:cyan_stained_glass");
-    let floor_id = world.intern_block("minecraft:oak_planks");
+    let glass_id = if !cfg.palette.window_block.is_empty() && cfg.palette.window_block != "auto" {
+        world.intern_block(&cfg.palette.window_block)
+    } else {
+        world.intern_block("minecraft:light_gray_stained_glass")
+    };
+    let tinted_glass_id = if cfg.palette.override_osm_materials && cfg.palette.window_block != "auto" {
+        glass_id
+    } else {
+        world.intern_block("minecraft:gray_stained_glass")
+    };
+    let modern_glass_id = if cfg.palette.override_osm_materials && cfg.palette.window_block != "auto" {
+        glass_id
+    } else {
+        world.intern_block("minecraft:cyan_stained_glass")
+    };
+    let floor_id = if !cfg.palette.floor_block.is_empty() && cfg.palette.floor_block != "auto" {
+        world.intern_block(&cfg.palette.floor_block)
+    } else {
+        world.intern_block("minecraft:oak_planks")
+    };
     let light_id = world.intern_block("minecraft:sea_lantern");
-    let plinth_id = world.intern_block("minecraft:polished_andesite");
+    let plinth_id = if !cfg.palette.plinth_block.is_empty() && cfg.palette.plinth_block != "auto" {
+        world.intern_block(&cfg.palette.plinth_block)
+    } else {
+        world.intern_block("minecraft:polished_andesite")
+    };
     let cornice_id = world.intern_block("minecraft:smooth_stone");
     let pilaster_id = world.intern_block("minecraft:stone_bricks");
     let door_lower_id = world.intern_block("minecraft:dark_oak_door[half=lower]");
@@ -268,16 +316,42 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             .clamp(3.0, 180.0) as i32;
         let level_h = (floor_h_m / scale).round().clamp(3.0, 7.0) as i32;
 
-        let wall_name = wall_block_from_osm(
-            if cfg.buildings.use_osm_materials { b.material.as_deref() } else { None },
-            if cfg.buildings.use_osm_colors { b.color.as_deref() } else { None },
-            b.id,
-        );
-        let roof_name = roof_block_from_osm(
-            if cfg.buildings.use_osm_materials { b.roof_material.as_deref() } else { None },
-            if cfg.buildings.use_osm_colors { b.roof_color.as_deref() } else { None },
-            b.id.wrapping_add(7),
-        );
+        let wall_name: &str = if cfg.palette.override_osm_materials
+            && cfg.palette.wall_block != "auto"
+            && !cfg.palette.wall_block.is_empty()
+        {
+            cfg.palette.wall_block.as_str()
+        } else if b.material.is_none()
+            && b.color.is_none()
+            && cfg.palette.wall_block != "auto"
+            && !cfg.palette.wall_block.is_empty()
+        {
+            cfg.palette.wall_block.as_str()
+        } else {
+            wall_block_from_osm(
+                if cfg.buildings.use_osm_materials { b.material.as_deref() } else { None },
+                if cfg.buildings.use_osm_colors { b.color.as_deref() } else { None },
+                b.id,
+            )
+        };
+        let roof_name: &str = if cfg.palette.override_osm_materials
+            && cfg.palette.roof_block != "auto"
+            && !cfg.palette.roof_block.is_empty()
+        {
+            cfg.palette.roof_block.as_str()
+        } else if b.roof_material.is_none()
+            && b.roof_color.is_none()
+            && cfg.palette.roof_block != "auto"
+            && !cfg.palette.roof_block.is_empty()
+        {
+            cfg.palette.roof_block.as_str()
+        } else {
+            roof_block_from_osm(
+                if cfg.buildings.use_osm_materials { b.roof_material.as_deref() } else { None },
+                if cfg.buildings.use_osm_colors { b.roof_color.as_deref() } else { None },
+                b.id.wrapping_add(7),
+            )
+        };
         let wall_id = world.intern_block(wall_name);
         let roof_id = world.intern_block(roof_name);
 
@@ -290,7 +364,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         let start_y = base_y + 1 + min_y_off;
         let top_y = (start_y + wall_h - 1).min(310);
 
-        let resolved_roof = infer_roof_shape(b, area_m2);
+        let resolved_roof = infer_roof_shape(b, area_m2, &cfg.palette.default_roof_style);
         let is_modern_glass = matches!(b.building_type.as_str(), "office" | "hotel")
             && b.material.as_deref() == Some("glass");
         let is_windowless = matches!(
@@ -442,7 +516,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             if cfg.buildings.roof_shapes {
                 let dx = (x as f64 - cx_f).abs() / half_span_x;
                 let dz = (z as f64 - cz_f).abs() / half_span_z;
-                let rh = ((b.roof_height_m.max(3.2) / scale).round() as i32).clamp(2, 12);
+                let rh = ((b.roof_height_m.max(4.4) / scale).round() as i32).clamp(3, 14);
 
                 match resolved_roof.as_str() {
                     "gabled" => {

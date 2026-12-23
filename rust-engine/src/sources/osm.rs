@@ -147,6 +147,7 @@ pub fn fetch_osm_data(
         (\
           way[\"building\"]({s},{w},{n},{e});\
           way[\"building:part\"]({s},{w},{n},{e});\
+          relation[\"building\"]({s},{w},{n},{e});\
           way[\"highway\"]({s},{w},{n},{e});\
           way[\"railway\"]({s},{w},{n},{e});\
           way[\"natural\"=\"water\"]({s},{w},{n},{e});\
@@ -289,15 +290,12 @@ fn parse_overpass_json(text: &str, geo: &GeoTransform) -> Result<OsmData, String
         }
     }
 
-    // Second pass: ways
+    // Second pass: index way geometries & parse tagged ways
+    let mut way_coords: HashMap<u64, Vec<(f64, f64)>> = HashMap::new();
     for el in elements {
         if el.get("type").and_then(|v| v.as_str()) != Some("way") {
             continue;
         }
-        let tags = match el.get("tags").and_then(|v| v.as_object()) {
-            Some(t) => t,
-            None => continue,
-        };
         let node_ids = match el.get("nodes").and_then(|v| v.as_array()) {
             Some(arr) => arr,
             None => continue,
@@ -313,8 +311,14 @@ fn parse_overpass_json(text: &str, geo: &GeoTransform) -> Result<OsmData, String
         if pts.len() < 2 {
             continue;
         }
-        let get = |k: &str| tags.get(k).and_then(|v| v.as_str());
         let wid = el.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+        way_coords.insert(wid, pts.clone());
+
+        let tags = match el.get("tags").and_then(|v| v.as_object()) {
+            Some(t) => t,
+            None => continue,
+        };
+        let get = |k: &str| tags.get(k).and_then(|v| v.as_str());
 
         if let Some(btype) = get("building").or_else(|| get("building:part")) {
             if pts.len() >= 3 {
@@ -455,6 +459,77 @@ fn parse_overpass_json(text: &str, geo: &GeoTransform) -> Result<OsmData, String
                     kind: k.to_string(),
                 });
             }
+        }
+    }
+
+    // Third pass: multipolygon building relations (large courtyards, landmarks, complexes)
+    for el in elements {
+        if el.get("type").and_then(|v| v.as_str()) != Some("relation") {
+            continue;
+        }
+        let tags = match el.get("tags").and_then(|v| v.as_object()) {
+            Some(t) => t,
+            None => continue,
+        };
+        let get = |k: &str| tags.get(k).and_then(|v| v.as_str());
+        let btype = match get("building").or_else(|| get("building:part")) {
+            Some(b) => b,
+            None => continue,
+        };
+        let members = match el.get("members").and_then(|v| v.as_array()) {
+            Some(m) => m,
+            None => continue,
+        };
+        let rid = el.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+        for m in members {
+            if m.get("type").and_then(|v| v.as_str()) != Some("way") {
+                continue;
+            }
+            if m.get("role").and_then(|v| v.as_str()) != Some("outer") {
+                continue;
+            }
+            let wid = match m.get("ref").and_then(|v| v.as_u64()) {
+                Some(i) => i,
+                None => continue,
+            };
+            let pts = match way_coords.get(&wid) {
+                Some(p) if p.len() >= 3 => p.clone(),
+                _ => continue,
+            };
+            let levels = get("building:levels")
+                .and_then(parse_number)
+                .map(|v| v.round().clamp(1.0, 160.0) as u32)
+                .unwrap_or(0);
+            let roof_levels = get("roof:levels")
+                .and_then(parse_number)
+                .map(|v| v.round().clamp(0.0, 10.0) as u32)
+                .unwrap_or(0);
+            let min_level = get("building:min_level")
+                .and_then(parse_number)
+                .map(|v| v.round().clamp(0.0, 80.0) as u32)
+                .unwrap_or(0);
+            let explicit_roof = get("roof:shape");
+            data.buildings.push(OsmBuilding {
+                id: rid.wrapping_add(wid),
+                polygon: pts,
+                height_m: get("height").and_then(parse_height_meters).unwrap_or(0.0),
+                levels,
+                roof_levels,
+                min_height_m: get("min_height").and_then(parse_height_meters).unwrap_or(0.0),
+                min_level,
+                material: get("building:material").map(|s| s.to_string()),
+                color: get("building:colour").map(|s| s.to_string()),
+                roof_shape: explicit_roof.unwrap_or("flat").to_string(),
+                has_explicit_roof_shape: explicit_roof.is_some(),
+                roof_color: get("roof:colour").map(|s| s.to_string()),
+                roof_material: get("roof:material").map(|s| s.to_string()),
+                roof_height_m: get("roof:height").and_then(parse_height_meters).unwrap_or(0.0),
+                building_type: btype.to_string(),
+                building_use: get("building:use")
+                    .or_else(|| get("amenity"))
+                    .or_else(|| get("shop"))
+                    .map(|s| s.to_string()),
+            });
         }
     }
 

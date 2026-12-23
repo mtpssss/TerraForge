@@ -7,10 +7,11 @@ import {
   Droplets,
   Trees,
   Sparkles,
+  Palette,
   Database,
   FolderOpen,
 } from 'lucide-react';
-import { GenerationConfig } from '../types';
+import { BlockPaletteSettings, GenerationConfig } from '../types';
 import { InteractiveGlassCard } from './InteractiveGlassCard';
 import { GlassSlider } from './GlassSlider';
 import { GlassToggle } from './GlassToggle';
@@ -29,6 +30,7 @@ type SettingsSection =
   | 'water'
   | 'vegetation'
   | 'details'
+  | 'palette'
   | 'sources';
 
 const SECTIONS: { id: SettingsSection; label: string; icon: React.ElementType }[] = [
@@ -38,7 +40,75 @@ const SECTIONS: { id: SettingsSection; label: string; icon: React.ElementType }[
   { id: 'water', label: 'Вода', icon: Droplets },
   { id: 'vegetation', label: 'Природа и биомы', icon: Trees },
   { id: 'details', label: 'Микродетали', icon: Sparkles },
+  { id: 'palette', label: 'Палитра блоков', icon: Palette },
   { id: 'sources', label: 'Источники и экспорт', icon: Database },
+];
+
+const PALETTE_PRESETS: { name: string; sub: string; palette: BlockPaletteSettings }[] = [
+  {
+    name: 'Реалистичный город',
+    sub: 'Авто OSM + бетон и стекло',
+    palette: {
+      override_osm_materials: false,
+      wall_block: 'auto',
+      roof_block: 'auto',
+      window_block: 'minecraft:light_gray_stained_glass',
+      road_block: 'minecraft:gray_concrete',
+      sidewalk_block: 'minecraft:smooth_stone',
+      ground_block: 'auto',
+      plinth_block: 'minecraft:polished_andesite',
+      floor_block: 'minecraft:oak_planks',
+      default_roof_style: 'auto',
+    },
+  },
+  {
+    name: 'Средневековье',
+    sub: 'Камень, дерево, черепица',
+    palette: {
+      override_osm_materials: true,
+      wall_block: 'minecraft:stone_bricks',
+      roof_block: 'minecraft:dark_oak_planks',
+      window_block: 'minecraft:glass',
+      road_block: 'minecraft:cobblestone',
+      sidewalk_block: 'minecraft:andesite',
+      ground_block: 'minecraft:grass_block',
+      plinth_block: 'minecraft:deepslate_bricks',
+      floor_block: 'minecraft:spruce_planks',
+      default_roof_style: 'gabled',
+    },
+  },
+  {
+    name: 'Модерн / Стекло',
+    sub: 'Белый бетон и тонированное стекло',
+    palette: {
+      override_osm_materials: true,
+      wall_block: 'minecraft:white_concrete',
+      roof_block: 'minecraft:gray_concrete',
+      window_block: 'minecraft:cyan_stained_glass',
+      road_block: 'minecraft:black_concrete',
+      sidewalk_block: 'minecraft:light_gray_concrete',
+      ground_block: 'auto',
+      plinth_block: 'minecraft:polished_blackstone',
+      floor_block: 'minecraft:quartz_block',
+      default_roof_style: 'flat',
+    },
+  },
+  {
+    name: 'Песчаный город',
+    sub: 'Песчаник, терракота, песок',
+    palette: {
+      override_osm_materials: true,
+      wall_block: 'minecraft:smooth_sandstone',
+      roof_block: 'minecraft:terracotta',
+      window_block: 'minecraft:brown_stained_glass',
+      road_block: 'minecraft:sandstone',
+      sidewalk_block: 'minecraft:cut_sandstone',
+      ground_block: 'minecraft:sand',
+      plinth_block: 'minecraft:mud_bricks',
+      floor_block: 'minecraft:acacia_planks',
+      default_roof_style: 'flat',
+    },
+  },
 ];
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -628,6 +698,216 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </div>
           </InteractiveGlassCard>
+        )}
+
+        {section === 'palette' && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {PALETTE_PRESETS.map((p) => (
+                <button
+                  key={p.name}
+                  type="button"
+                  onClick={() => update('palette', p.palette)}
+                  className="glass rounded-2xl p-3.5 text-left hover:border-[var(--glass-border-hover)] transition-colors active:scale-[0.99]"
+                >
+                  <div className="text-[13px] font-semibold text-ink-primary">{p.name}</div>
+                  <div className="text-[11px] text-ink-muted mt-0.5">{p.sub}</div>
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <InteractiveGlassCard className="p-5 space-y-4">
+                <div>
+                  <h3 className="font-display font-semibold text-[15px] text-ink-primary">
+                    Здания и крыши
+                  </h3>
+                  <p className="text-[12px] text-ink-muted">
+                    Выберите конкретные блоки или оставьте авто-подбор по OSM
+                  </p>
+                </div>
+
+                <GlassToggle
+                  label="Принудительно заменить все материалы OSM"
+                  description="Если выключено — выбранные блоки применяются там, где OSM не указал материал"
+                  checked={config.palette.override_osm_materials}
+                  onChange={(c) =>
+                    update('palette', { ...config.palette, override_osm_materials: c })
+                  }
+                />
+
+                <div className="space-y-1.5">
+                  <div className="text-[12px] text-ink-secondary">Форма крыш по умолчанию (без тега OSM)</div>
+                  <GlassDropdown
+                    value={config.palette.default_roof_style}
+                    onChange={(v) => update('palette', { ...config.palette, default_roof_style: v })}
+                    options={[
+                      { value: 'auto', label: 'Авто (смесь скатных и плоских)', sub: 'Не делает всё плоским' },
+                      { value: 'gabled', label: 'Двускатная (gabled)' },
+                      { value: 'hipped', label: 'Вальмовая (hipped)' },
+                      { value: 'dome', label: 'Купольная (dome)' },
+                      { value: 'flat', label: 'Плоская (flat)' },
+                    ]}
+                    className="w-full"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <div className="text-[12px] text-ink-secondary">Стены</div>
+                    <GlassDropdown
+                      value={config.palette.wall_block}
+                      onChange={(v) => update('palette', { ...config.palette, wall_block: v })}
+                      options={[
+                        { value: 'auto', label: 'Авто (OSM)' },
+                        { value: 'minecraft:white_concrete', label: 'Белый бетон' },
+                        { value: 'minecraft:light_gray_concrete', label: 'Светло-серый бетон' },
+                        { value: 'minecraft:bricks', label: 'Кирпич' },
+                        { value: 'minecraft:stone_bricks', label: 'Каменный кирпич' },
+                        { value: 'minecraft:smooth_sandstone', label: 'Гладкий песчаник' },
+                        { value: 'minecraft:calcite', label: 'Кальцит' },
+                        { value: 'minecraft:terracotta', label: 'Терракота' },
+                        { value: 'minecraft:oak_planks', label: 'Дубовые доски' },
+                        { value: 'minecraft:deepslate_bricks', label: 'Сланцевый кирпич' },
+                      ]}
+                      className="w-full"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="text-[12px] text-ink-secondary">Крыши</div>
+                    <GlassDropdown
+                      value={config.palette.roof_block}
+                      onChange={(v) => update('palette', { ...config.palette, roof_block: v })}
+                      options={[
+                        { value: 'auto', label: 'Авто (OSM)' },
+                        { value: 'minecraft:deepslate_tiles', label: 'Сланцевая плитка' },
+                        { value: 'minecraft:red_terracotta', label: 'Красная терракота' },
+                        { value: 'minecraft:terracotta', label: 'Терракота' },
+                        { value: 'minecraft:oxidized_copper', label: 'Окисленная медь' },
+                        { value: 'minecraft:gray_concrete', label: 'Серый бетон' },
+                        { value: 'minecraft:dark_oak_planks', label: 'Тёмный дуб' },
+                        { value: 'minecraft:spruce_planks', label: 'Еловые доски' },
+                        { value: 'minecraft:stone_bricks', label: 'Каменный кирпич' },
+                      ]}
+                      className="w-full"
+                    />
+                  </div>
+                </div>
+              </InteractiveGlassCard>
+
+              <InteractiveGlassCard className="p-5 space-y-4">
+                <div>
+                  <h3 className="font-display font-semibold text-[15px] text-ink-primary">
+                    Окна, дороги и поверхность
+                  </h3>
+                  <p className="text-[12px] text-ink-muted">
+                    Настройте внешний вид улиц, полов и земли
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <div className="text-[12px] text-ink-secondary">Окна / стекло</div>
+                    <GlassDropdown
+                      value={config.palette.window_block}
+                      onChange={(v) => update('palette', { ...config.palette, window_block: v })}
+                      options={[
+                        { value: 'minecraft:light_gray_stained_glass', label: 'Светло-серое' },
+                        { value: 'minecraft:gray_stained_glass', label: 'Тёмно-серое' },
+                        { value: 'minecraft:cyan_stained_glass', label: 'Бирюзовое' },
+                        { value: 'minecraft:glass', label: 'Обычное стекло' },
+                        { value: 'minecraft:black_stained_glass', label: 'Чёрное стекло' },
+                        { value: 'minecraft:brown_stained_glass', label: 'Коричневое' },
+                        { value: 'minecraft:light_blue_stained_glass', label: 'Голубое' },
+                      ]}
+                      className="w-full"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="text-[12px] text-ink-secondary">Дороги</div>
+                    <GlassDropdown
+                      value={config.palette.road_block}
+                      onChange={(v) => update('palette', { ...config.palette, road_block: v })}
+                      options={[
+                        { value: 'minecraft:gray_concrete', label: 'Серый бетон' },
+                        { value: 'minecraft:black_concrete', label: 'Чёрный бетон' },
+                        { value: 'minecraft:polished_blackstone', label: 'Полир. чернит' },
+                        { value: 'minecraft:cobblestone', label: 'Булыжник' },
+                        { value: 'minecraft:stone_bricks', label: 'Каменный кирпич' },
+                        { value: 'minecraft:gravel', label: 'Гравий' },
+                        { value: 'minecraft:sandstone', label: 'Песчаник' },
+                      ]}
+                      className="w-full"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="text-[12px] text-ink-secondary">Тротуары</div>
+                    <GlassDropdown
+                      value={config.palette.sidewalk_block}
+                      onChange={(v) => update('palette', { ...config.palette, sidewalk_block: v })}
+                      options={[
+                        { value: 'minecraft:smooth_stone', label: 'Гладкий камень' },
+                        { value: 'minecraft:polished_andesite', label: 'Полир. андезит' },
+                        { value: 'minecraft:light_gray_concrete', label: 'Светло-серый бетон' },
+                        { value: 'minecraft:andesite', label: 'Андезит' },
+                        { value: 'minecraft:cut_sandstone', label: 'Резной песчаник' },
+                        { value: 'minecraft:stone_bricks', label: 'Каменный кирпич' },
+                      ]}
+                      className="w-full"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="text-[12px] text-ink-secondary">Цоколь / фундамент</div>
+                    <GlassDropdown
+                      value={config.palette.plinth_block}
+                      onChange={(v) => update('palette', { ...config.palette, plinth_block: v })}
+                      options={[
+                        { value: 'minecraft:polished_andesite', label: 'Полир. андезит' },
+                        { value: 'minecraft:stone_bricks', label: 'Каменный кирпич' },
+                        { value: 'minecraft:deepslate_bricks', label: 'Сланцевый кирпич' },
+                        { value: 'minecraft:polished_blackstone', label: 'Полир. чернит' },
+                        { value: 'minecraft:cobblestone', label: 'Булыжник' },
+                        { value: 'minecraft:mud_bricks', label: 'Саманный кирпич' },
+                      ]}
+                      className="w-full"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="text-[12px] text-ink-secondary">Пол внутри зданий</div>
+                    <GlassDropdown
+                      value={config.palette.floor_block}
+                      onChange={(v) => update('palette', { ...config.palette, floor_block: v })}
+                      options={[
+                        { value: 'minecraft:oak_planks', label: 'Дубовые доски' },
+                        { value: 'minecraft:spruce_planks', label: 'Еловые доски' },
+                        { value: 'minecraft:birch_planks', label: 'Берёзовые доски' },
+                        { value: 'minecraft:quartz_block', label: 'Кварц' },
+                        { value: 'minecraft:acacia_planks', label: 'Акациевые доски' },
+                      ]}
+                      className="w-full"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="text-[12px] text-ink-secondary">Земля / поверхность</div>
+                    <GlassDropdown
+                      value={config.palette.ground_block}
+                      onChange={(v) => update('palette', { ...config.palette, ground_block: v })}
+                      options={[
+                        { value: 'auto', label: 'Авто (спутник + трава)' },
+                        { value: 'minecraft:grass_block', label: 'Трава' },
+                        { value: 'minecraft:moss_block', label: 'Мох' },
+                        { value: 'minecraft:podzol', label: 'Подзол' },
+                        { value: 'minecraft:sand', label: 'Песок' },
+                        { value: 'minecraft:snow_block', label: 'Снег' },
+                        { value: 'minecraft:stone', label: 'Камень' },
+                      ]}
+                      className="w-full"
+                    />
+                  </div>
+                </div>
+              </InteractiveGlassCard>
+            </div>
+          </div>
         )}
 
         {section === 'sources' && (

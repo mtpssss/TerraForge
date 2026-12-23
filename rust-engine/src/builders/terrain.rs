@@ -43,7 +43,14 @@ pub fn build_terrain(
     let stone_id = world.intern_block("minecraft:stone");
     let andesite_id = world.intern_block("minecraft:andesite");
     let dirt_id = world.intern_block("minecraft:dirt");
-    let grass_id = world.intern_block("minecraft:grass_block");
+    let grass_id = if cfg.palette.ground_block != "auto" && !cfg.palette.ground_block.is_empty() {
+        world.intern_block(&cfg.palette.ground_block)
+    } else {
+        world.intern_block("minecraft:grass_block")
+    };
+    let custom_ground_override = cfg.palette.override_osm_materials
+        && cfg.palette.ground_block != "auto"
+        && !cfg.palette.ground_block.is_empty();
     let snow_id = world.intern_block("minecraft:snow_block");
     let gravel_id = world.intern_block("minecraft:gravel");
     let tuff_id = world.intern_block("minecraft:tuff");
@@ -78,6 +85,8 @@ pub fn build_terrain(
                 snow_id
             } else if slope >= cfg.elevation.cliff_rock_slope {
                 if h % 4 == 0 { gravel_id } else if h % 3 == 0 { andesite_id } else { stone_id }
+            } else if custom_ground_override {
+                grass_id
             } else if let Some(sat) = satellite {
                 if cfg.sources.use_satellite_color && cfg.sources.satellite_blend > 0.1 {
                     let rgb = sat[idx];

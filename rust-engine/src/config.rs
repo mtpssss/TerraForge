@@ -36,6 +36,58 @@ pub struct GenerationConfig {
     pub sources: SourceSettings,
     // World / Export
     pub export: ExportSettings,
+    // Customizable block palette
+    #[serde(default)]
+    pub palette: BlockPaletteSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlockPaletteSettings {
+    #[serde(default)]
+    pub override_osm_materials: bool, // false = fallback when OSM lacks tags, true = force chosen blocks
+    #[serde(default = "default_auto")]
+    pub wall_block: String,
+    #[serde(default = "default_auto")]
+    pub roof_block: String,
+    #[serde(default = "default_window_block")]
+    pub window_block: String,
+    #[serde(default = "default_road_block")]
+    pub road_block: String,
+    #[serde(default = "default_sidewalk_block")]
+    pub sidewalk_block: String,
+    #[serde(default = "default_auto")]
+    pub ground_block: String,
+    #[serde(default = "default_plinth_block")]
+    pub plinth_block: String,
+    #[serde(default = "default_floor_block")]
+    pub floor_block: String,
+    #[serde(default = "default_roof_style")]
+    pub default_roof_style: String, // "auto", "gabled", "hipped", "flat", "dome"
+}
+
+fn default_auto() -> String { "auto".to_string() }
+fn default_window_block() -> String { "minecraft:light_gray_stained_glass".to_string() }
+fn default_road_block() -> String { "minecraft:gray_concrete".to_string() }
+fn default_sidewalk_block() -> String { "minecraft:smooth_stone".to_string() }
+fn default_plinth_block() -> String { "minecraft:polished_andesite".to_string() }
+fn default_floor_block() -> String { "minecraft:oak_planks".to_string() }
+fn default_roof_style() -> String { "auto".to_string() }
+
+impl Default for BlockPaletteSettings {
+    fn default() -> Self {
+        Self {
+            override_osm_materials: false,
+            wall_block: default_auto(),
+            roof_block: default_auto(),
+            window_block: default_window_block(),
+            road_block: default_road_block(),
+            sidewalk_block: default_sidewalk_block(),
+            ground_block: default_auto(),
+            plinth_block: default_plinth_block(),
+            floor_block: default_floor_block(),
+            default_roof_style: default_roof_style(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

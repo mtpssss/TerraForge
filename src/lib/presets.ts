@@ -117,6 +117,19 @@ export const DEFAULT_CONFIG: GenerationConfig = {
     write_icon: true,
     keep_raw_cache: true,
   },
+
+  palette: {
+    override_osm_materials: false,
+    wall_block: 'auto',
+    roof_block: 'auto',
+    window_block: 'minecraft:light_gray_stained_glass',
+    road_block: 'minecraft:gray_concrete',
+    sidewalk_block: 'minecraft:smooth_stone',
+    ground_block: 'auto',
+    plinth_block: 'minecraft:polished_andesite',
+    floor_block: 'minecraft:oak_planks',
+    default_roof_style: 'auto',
+  },
 };
 
 export interface LandmarkPreset {

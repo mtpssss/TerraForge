@@ -9,10 +9,26 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
     }
 
     let scale = cfg.scale_meters_per_block.max(0.25);
-    let asphalt_id = world.intern_block("minecraft:gray_concrete");
-    let asphalt_alt_id = world.intern_block("minecraft:cyan_terracotta");
-    let blackstone_id = world.intern_block("minecraft:polished_blackstone");
-    let sidewalk_id = world.intern_block("minecraft:smooth_stone");
+    let asphalt_id = if !cfg.palette.road_block.is_empty() && cfg.palette.road_block != "auto" {
+        world.intern_block(&cfg.palette.road_block)
+    } else {
+        world.intern_block("minecraft:gray_concrete")
+    };
+    let asphalt_alt_id = if cfg.palette.override_osm_materials && cfg.palette.road_block != "auto" {
+        asphalt_id
+    } else {
+        world.intern_block("minecraft:cyan_terracotta")
+    };
+    let blackstone_id = if cfg.palette.override_osm_materials && cfg.palette.road_block != "auto" {
+        asphalt_id
+    } else {
+        world.intern_block("minecraft:polished_blackstone")
+    };
+    let sidewalk_id = if !cfg.palette.sidewalk_block.is_empty() && cfg.palette.sidewalk_block != "auto" {
+        world.intern_block(&cfg.palette.sidewalk_block)
+    } else {
+        world.intern_block("minecraft:smooth_stone")
+    };
     let curb_id = world.intern_block("minecraft:polished_andesite");
     let white_line_id = world.intern_block("minecraft:white_concrete");
     let yellow_line_id = world.intern_block("minecraft:yellow_concrete");
