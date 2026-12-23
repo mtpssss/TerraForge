@@ -850,65 +850,135 @@ fn floor_height_for_type(btype: &str, buse: Option<&str>, default_mpl: f64) -> f
     }
 }
 
-/// Infer realistic number of levels when OSM lacks explicit height & building:levels
-fn infer_levels_from_type_and_area(b: &OsmBuilding, area_m2: f64, default_levels: u32) -> f64 {
-    let key = if b.building_type != "yes" {
-        b.building_type.as_str()
-    } else {
-        b.building_use.as_deref().unwrap_or("yes")
-    };
+/// Infer realistic number of levels when OSM lacks explicit height & building:levels.
+/// Combines addr:flats, POI category, Russian/English name cues, footprint area & aspect ratio!
+fn infer_levels_from_type_and_area(
+    b: &OsmBuilding,
+    effective_btype: &str,
+    matched_cat: Option<&str>,
+    matched_name: Option<&str>,
+    area_m2: f64,
+    aspect: f64,
+    default_levels: u32,
+) -> f64 {
+    // 1. Real apartment count (addr:flats / building:flats) is a super accurate height signal!
+    if b.flats > 0 {
+        let flats_per_floor = (area_m2 / 68.0).clamp(1.0, 12.0).round();
+        let est = (b.flats as f64 / flats_per_floor).ceil().clamp(1.0, 28.0);
+        return est;
+    }
+
     let jitter = ((b.id.wrapping_mul(2654435761)) % 100) as f64 / 100.0;
+
+    // 2. Check Russian/English building name hints when OSM omitted building:levels
+    if let Some(name) = matched_name {
+        let ln = name.to_lowercase();
+        if ln.contains("гараж") || ln.contains("киоск") || ln.contains("сарай") || ln.contains("garage") {
+            return 1.0;
+        }
+        if ln.contains("детский сад") || ln.contains("садик") || ln.contains("kindergarten") {
+            return 2.0;
+        }
+        if ln.contains("школа") || ln.contains("гимназия") || ln.contains("лицей") || ln.contains("school") {
+            return if area_m2 > 900.0 { 3.0 } else { 2.0 + if jitter > 0.5 { 1.0 } else { 0.0 } };
+        }
+        if ln.contains("больница") || ln.contains("поликлиника") || ln.contains("hospital") || ln.contains("clinic") {
+            return if area_m2 > 800.0 { 4.0 + (jitter * 2.0).floor() } else { 2.0 + (jitter * 2.0).floor() };
+        }
+        if ln.contains("пятёрочка") || ln.contains("пятерочка") || ln.contains("магнит") || ln.contains("дикси")
+            || ln.contains("перекрёсток") || ln.contains("перекресток") || ln.contains("аптека")
+            || ln.contains("пекарня") || ln.contains("продукт") || ln.contains("магазин")
+        {
+            return if area_m2 > 900.0 { 2.0 } else { 1.0 };
+        }
+        if ln.contains("торговый центр") || ln.contains("тц ") || ln.starts_with("тц") || ln.contains("трц") || ln.contains("mall") {
+            return if area_m2 > 1800.0 { 3.0 } else { 2.0 };
+        }
+        if ln.contains("церковь") || ln.contains("храм") || ln.contains("собор") || ln.contains("church") {
+            return 2.8;
+        }
+        if ln.contains("общежити") || ln.contains("dormitory") {
+            return 5.0 + if jitter > 0.65 { 4.0 } else { 0.0 };
+        }
+        if ln.contains("почта") || ln.contains("библиотека") || ln.contains("library") {
+            return if area_m2 > 400.0 { 2.0 } else { 1.0 + if jitter > 0.6 { 1.0 } else { 0.0 } };
+        }
+    }
+
+    let key = if effective_btype != "yes" {
+        effective_btype
+    } else {
+        matched_cat.unwrap_or("yes")
+    };
 
     match key {
         "garage" | "garages" | "shed" | "kiosk" | "hut" | "cabin" | "carport" | "outbuilding"
         | "greenhouse" | "roof" | "service" | "bunker" => 1.0,
         "house" | "detached" | "semidetached_house" | "bungalow" | "terrace" => {
-            if area_m2 > 140.0 { 2.0 } else if area_m2 > 80.0 && jitter > 0.35 { 2.0 } else { 1.0 }
+            if area_m2 > 150.0 { 2.0 } else if area_m2 > 85.0 && jitter > 0.35 { 2.0 } else { 1.0 }
         }
-        "villa" => 2.0 + if jitter > 0.5 { 1.0 } else { 0.0 },
-        "retail" | "supermarket" => {
-            if area_m2 > 1500.0 { 2.0 } else { 1.0 + if jitter > 0.7 { 1.0 } else { 0.0 } }
+        "villa" => 2.0 + if jitter > 0.55 { 1.0 } else { 0.0 },
+        "retail" | "supermarket" | "convenience" | "grocery" | "bakery" | "pharmacy" | "butcher" => {
+            if area_m2 > 1400.0 { 2.0 } else { 1.0 + if jitter > 0.78 { 1.0 } else { 0.0 } }
         }
-        "mall" => 3.0 + if area_m2 > 3000.0 { 1.0 } else { 0.0 },
+        "cafe" | "restaurant" | "fast_food" | "bar" | "pub" => {
+            if area_m2 > 450.0 { 2.0 } else { 1.0 }
+        }
+        "bank" | "post_office" => {
+            if area_m2 > 500.0 { 2.0 + if jitter > 0.5 { 1.0 } else { 0.0 } } else { 1.0 }
+        }
+        "mall" => 2.0 + if area_m2 > 2200.0 { 2.0 } else if area_m2 > 900.0 { 1.0 } else { 0.0 },
         "industrial" | "warehouse" | "hangar" | "factory" | "manufacture" => {
             if area_m2 > 1800.0 { 2.0 } else { 1.0 }
         }
         "school" | "kindergarten" => 2.0 + if area_m2 > 600.0 { 1.0 } else { 0.0 },
         "civic" | "public" | "townhall" | "university" | "college" | "hospital" => {
-            if area_m2 > 1200.0 { 5.0 } else { 3.0 + (jitter * 2.0).floor() }
+            if area_m2 > 1200.0 { 4.0 + (jitter * 2.0).floor() } else { 2.0 + (jitter * 2.0).floor() }
         }
         "office" | "hotel" => {
-            let base = if area_m2 > 900.0 { 7.0 } else if area_m2 > 450.0 { 5.0 } else { 3.0 };
+            let base = if area_m2 > 900.0 { 6.0 } else if area_m2 > 450.0 { 4.0 } else { 2.0 };
             base + (jitter * 4.0).floor()
         }
         "commercial" => {
-            if area_m2 > 800.0 { 4.0 + (jitter * 2.0).floor() } else { 2.0 + (jitter * 2.0).floor() }
+            if area_m2 > 800.0 { 3.0 + (jitter * 3.0).floor() } else { 2.0 + (jitter * 2.0).floor() }
         }
         "apartments" | "residential" | "dormitory" => {
-            if area_m2 > 1200.0 {
-                7.0 + (jitter * 5.0).floor()
-            } else if area_m2 > 600.0 {
-                5.0 + (jitter * 4.0).floor()
+            if area_m2 > 1100.0 {
+                if jitter > 0.55 { 9.0 } else { 12.0 }
+            } else if area_m2 > 550.0 || (aspect >= 2.2 && area_m2 >= 320.0) {
+                if jitter < 0.55 { 5.0 } else if jitter < 0.85 { 9.0 } else { 4.0 }
             } else if area_m2 > 220.0 {
-                3.0 + (jitter * 3.0).floor()
+                2.0 + (jitter * 4.0).floor()
             } else {
-                2.0 + (jitter * 2.0).floor()
+                2.0 + if jitter > 0.55 { 1.0 } else { 0.0 }
             }
         }
-        "church" | "cathedral" => 2.5,
+        "church" | "cathedral" => 2.8,
         "chapel" | "mosque" | "temple" | "synagogue" => 2.0,
         "tower" | "water_tower" => 6.0 + (jitter * 3.0).floor(),
         "silo" => 3.5,
         "train_station" | "sports_hall" | "stadium" | "grandstand" => 1.8,
         _ => {
-            if area_m2 < 45.0 {
+            // Varied natural height inference for untagged building=yes (never all one flat height!)
+            if area_m2 < 40.0 {
                 1.0
-            } else if area_m2 < 120.0 {
-                (default_levels.min(2) as f64) + if jitter > 0.65 { 1.0 } else { 0.0 }
-            } else if area_m2 < 450.0 {
-                (default_levels as f64).max(2.0) + (jitter * 1.6).floor()
+            } else if area_m2 < 115.0 {
+                if jitter < 0.68 { 1.0 } else { 2.0 }
+            } else if area_m2 < 240.0 {
+                1.0 + (jitter * 2.4).floor() // 1..=3 floors
+            } else if area_m2 < 520.0 {
+                if aspect >= 2.1 {
+                    if jitter < 0.5 { 5.0 } else if jitter < 0.82 { 4.0 } else { 3.0 }
+                } else {
+                    2.0 + (jitter * 3.0).floor() // 2..=4 floors
+                }
             } else {
-                (default_levels as f64).max(4.0) + (jitter * 3.0).floor()
+                let d = (default_levels as f64).max(3.0);
+                if aspect >= 2.2 {
+                    if jitter < 0.5 { 5.0 } else if jitter < 0.85 { 9.0 } else { d }
+                } else {
+                    d + (jitter * 3.5).floor()
+                }
             }
         }
     }
@@ -1190,14 +1260,25 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         );
 
         // Smart multi-signal height resolution (computed BEFORE kit selection so auto_osm knows building scale!)
+        let span_x_m = ((max_x - min_x) * scale).max(1.0);
+        let span_z_m = ((max_z - min_z) * scale).max(1.0);
+        let aspect = span_x_m.max(span_z_m) / span_x_m.min(span_z_m);
+
         let height_m = if b.height_m > 0.5 {
             b.height_m
         } else if b.levels > 0 {
             b.levels as f64 * floor_h_m + b.roof_levels as f64 * 2.6
         } else {
-            let type_est =
-                infer_levels_from_type_and_area(b, area_m2, cfg.buildings.default_levels) * floor_h_m;
-            if b.building_type == "yes" && !known_heights.is_empty() {
+            let type_est = infer_levels_from_type_and_area(
+                b,
+                effective_btype,
+                matched_cat.as_deref(),
+                matched_name.as_deref(),
+                area_m2,
+                aspect,
+                cfg.buildings.default_levels,
+            ) * floor_h_m;
+            if b.building_type == "yes" && b.flats == 0 && !is_poi_retail && !known_heights.is_empty() {
                 let (bcx, bcz) = polygon_center(&b.polygon);
                 let mut w_sum = 0.0;
                 let mut h_sum = 0.0;
@@ -1210,7 +1291,8 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     }
                 }
                 if w_sum > 0.0 {
-                    type_est * 0.35 + (h_sum / w_sum) * 0.65
+                    // Balanced blend so individual building area/shape still drives realistic floor variety!
+                    type_est * 0.60 + (h_sum / w_sum) * 0.40
                 } else {
                     type_est
                 }
@@ -1342,7 +1424,55 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             b.building_type.as_str(),
             "garage" | "garages" | "shed" | "silo" | "bunker"
         );
-        let is_retail = is_poi_retail || matches!(b.building_type.as_str(), "retail" | "commercial" | "mall");
+        let is_retail = is_poi_retail || matches!(b.building_type.as_str(), "retail" | "commercial" | "mall" | "supermarket");
+        let shop_cat = matched_cat.as_deref().unwrap_or(effective_btype);
+        let is_cafe_like = matches!(shop_cat, "cafe" | "restaurant" | "fast_food" | "bakery" | "bar" | "pub" | "coffee");
+        let is_pharmacy = shop_cat == "pharmacy";
+        let is_bank = matches!(shop_cat, "bank" | "atm");
+
+        // Branded striped storefront awning & shop interior block palette!
+        let (shop_awn_a_name, shop_awn_b_name) = if is_pharmacy {
+            ("minecraft:lime_wool", "minecraft:white_wool")
+        } else if is_cafe_like {
+            ("minecraft:orange_wool", "minecraft:white_wool")
+        } else if is_bank {
+            ("minecraft:blue_wool", "minecraft:white_wool")
+        } else if matches!(shop_cat, "supermarket" | "convenience" | "grocery" | "mall" | "butcher") {
+            ("minecraft:red_wool", "minecraft:white_wool")
+        } else {
+            ("minecraft:cyan_wool", "minecraft:white_wool")
+        };
+        let shop_awn_a_id = world.intern_block(shop_awn_a_name);
+        let shop_awn_b_id = world.intern_block(shop_awn_b_name);
+        let shop_tile_a_id = world.intern_block(if is_cafe_like {
+            "minecraft:oak_planks"
+        } else if is_bank {
+            "minecraft:smooth_quartz"
+        } else {
+            "minecraft:white_concrete"
+        });
+        let shop_tile_b_id = world.intern_block(if is_pharmacy {
+            "minecraft:lime_terracotta"
+        } else if is_cafe_like {
+            "minecraft:spruce_planks"
+        } else if is_bank {
+            "minecraft:polished_andesite"
+        } else {
+            "minecraft:light_gray_concrete"
+        });
+        let shop_counter_id = world.intern_block(if is_cafe_like {
+            "minecraft:spruce_planks"
+        } else {
+            "minecraft:smooth_stone"
+        });
+        let shop_goods_ids = [
+            world.intern_block("minecraft:bookshelf"),
+            world.intern_block("minecraft:orange_terracotta"),
+            world.intern_block("minecraft:lime_terracotta"),
+            world.intern_block("minecraft:yellow_terracotta"),
+            world.intern_block("minecraft:light_blue_terracotta"),
+            world.intern_block("minecraft:barrel"),
+        ];
         let is_tall_tower = wall_h >= 20;
         let modular = cfg.buildings.modular_facades;
 
@@ -1634,6 +1764,17 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     }
                 }
 
+                // Continuous branded striped storefront awning across the entire ground-floor shop facade (works on 1-story shops too!)
+                if is_retail && cfg.buildings.awnings_balconies && !is_corner {
+                    let awn_y = (start_y + level_h - 1).min(top_y);
+                    let stripe = if coord_along.rem_euclid(2) == 0 {
+                        shop_awn_a_id
+                    } else {
+                        shop_awn_b_id
+                    };
+                    set_if_air(world, x + nx, awn_y, z + nz, stripe);
+                }
+
                 // 8. Projecting Balconies on upper floors (safe air-only placement!)
                 if cfg.buildings.awnings_balconies
                     && kit.has_balconies
@@ -1711,6 +1852,10 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         } else if is_podjezd_zone {
                             // Stone/tiled подъезд landing floor
                             world.set_block_id(x, y, z, plinth_id);
+                        } else if is_retail && floor_idx == 0 {
+                            // Clean tiled shop floor (white/gray checkerboard, lime for pharmacy, wood for cafe!)
+                            let tile = if (x + z) % 2 == 0 { shop_tile_a_id } else { shop_tile_b_id };
+                            world.set_block_id(x, y, z, tile);
                         } else {
                             world.set_block_id(x, y, z, floor_id);
                         }
@@ -1742,11 +1887,60 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         world.set_block_id(x, y, z, barrel_id);
                     } else if cfg.buildings.interior_lighting
                         && in_floor_y == level_h - 1
-                        && ((is_podjezd_zone && rx == 2 && rz == 1) || (!is_podjezd_zone && rlx == 3 && rlz == 3))
+                        && ((is_podjezd_zone && rx == 2 && rz == 1)
+                            || (is_retail && floor_idx == 0 && rx % 3 == 1 && rz % 3 == 1)
+                            || (!is_podjezd_zone && rlx == 3 && rlz == 3))
                     {
-                        world.set_block_id(x, y, z, light_id);
+                        world.set_block_id(
+                            x,
+                            y,
+                            z,
+                            if is_retail && floor_idx == 0 && !is_cafe_like {
+                                sea_lantern_id
+                            } else {
+                                light_id
+                            },
+                        );
                     } else if is_podjezd_zone {
                         world.set_block_id(x, y, z, air_id);
+                    } else if is_retail && floor_idx == 0 && !near_ext_door && !is_partition && !is_interior_doorway {
+                        // Real ground-floor shop / cafe / pharmacy interior!
+                        if is_cafe_like {
+                            if in_floor_y == 1 && rz == 2 && rx >= 2 && rx <= (fw as i32 - 3) {
+                                world.set_block_id(x, y, z, shop_counter_id);
+                            } else if in_floor_y == 1 && rx % 3 == 1 && rz >= 4 && rz % 3 == 1 {
+                                world.set_block_id(x, y, z, table_id);
+                            } else if in_floor_y == 2 && rx % 3 == 1 && rz >= 4 && rz % 3 == 1 {
+                                world.set_block_id(x, y, z, table_top_id);
+                            } else {
+                                world.set_block_id(x, y, z, air_id);
+                            }
+                        } else if is_bank {
+                            if in_floor_y == 1 && rz == 2 && rx >= 2 && rx <= (fw as i32 - 3) {
+                                world.set_block_id(x, y, z, shop_counter_id);
+                            } else if in_floor_y == 2 && rz == 2 && rx >= 2 && rx <= (fw as i32 - 3) && rx % 2 == 0 {
+                                world.set_block_id(x, y, z, win_id);
+                            } else {
+                                world.set_block_id(x, y, z, air_id);
+                            }
+                        } else {
+                            // Supermarket / convenience / pharmacy: checkout counter + stocked shelving aisles!
+                            if in_floor_y == 1 && rz == 2 && rx >= 2 && rx <= (fw as i32 - 3) && rx % 3 != 0 {
+                                world.set_block_id(x, y, z, shop_counter_id);
+                            } else if (in_floor_y == 1 || in_floor_y == 2)
+                                && rx >= 2
+                                && rx <= (fw as i32 - 3)
+                                && rx % 3 == 0
+                                && rz >= 4
+                                && rz <= (fl as i32 - 3)
+                                && rz % 5 != 0
+                            {
+                                let gi = (hash2d(x, z + y, b.id) as usize) % shop_goods_ids.len();
+                                world.set_block_id(x, y, z, shop_goods_ids[gi]);
+                            } else {
+                                world.set_block_id(x, y, z, air_id);
+                            }
+                        }
                     } else if in_floor_y == 1 && !is_partition && !is_stair_col && !is_stair_clear && !is_interior_doorway && !near_ext_door {
                         if rlx == 1 && rlz == 1 {
                             let furn = match (room_id + floor_idx).rem_euclid(4) {

@@ -14,6 +14,7 @@ pub struct OsmBuilding {
     pub is_part: bool,
     pub height_m: f64,
     pub levels: u32,
+    pub flats: u32,
     pub roof_levels: u32,
     pub min_height_m: f64,
     pub min_level: u32,
@@ -113,6 +114,30 @@ fn parse_number(s: &str) -> Option<f64> {
         .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
         .collect();
     cleaned.parse::<f64>().ok()
+}
+
+/// Parse OSM addr:flats / building:flats like "36", "1-72", "1-36;37-72"
+fn parse_flats_count(s: &str) -> u32 {
+    let mut max_flat = 0u32;
+    let mut sum_flat = 0u32;
+    let mut is_range = false;
+    for part in s.split([';', ',']) {
+        let p = part.trim();
+        if let Some((a, b)) = p.split_once('-').or_else(|| p.split_once('–')) {
+            if let (Some(na), Some(nb)) = (parse_number(a), parse_number(b)) {
+                let lo = na.max(0.0) as u32;
+                let hi = nb.max(0.0) as u32;
+                if hi >= lo {
+                    is_range = true;
+                    max_flat = max_flat.max(hi);
+                }
+            }
+        } else if let Some(n) = parse_number(p) {
+            sum_flat = sum_flat.saturating_add(n.max(0.0) as u32);
+        }
+    }
+    let val = if is_range { max_flat } else { sum_flat };
+    val.min(2000)
 }
 
 /// Parse OSM height tags with units: "18 m", "45 ft", "32'6\"", "14,5"
@@ -562,6 +587,10 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
                     .and_then(parse_number)
                     .map(|v| v.round().clamp(1.0, 160.0) as u32)
                     .unwrap_or(0);
+                let flats = get("addr:flats")
+                    .or_else(|| get("building:flats"))
+                    .map(parse_flats_count)
+                    .unwrap_or(0);
                 let roof_levels = get("roof:levels")
                     .and_then(parse_number)
                     .map(|v| v.round().clamp(0.0, 10.0) as u32)
@@ -587,6 +616,7 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
                     is_part,
                     height_m,
                     levels,
+                    flats,
                     roof_levels,
                     min_height_m,
                     min_level,
@@ -796,6 +826,10 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
             .and_then(parse_number)
             .map(|v| v.round().clamp(1.0, 160.0) as u32)
             .unwrap_or(0);
+        let flats = get("addr:flats")
+            .or_else(|| get("building:flats"))
+            .map(parse_flats_count)
+            .unwrap_or(0);
         let roof_levels = get("roof:levels")
             .and_then(parse_number)
             .map(|v| v.round().clamp(0.0, 10.0) as u32)
@@ -814,6 +848,7 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
                 is_part,
                 height_m: get("height").and_then(parse_height_meters).unwrap_or(0.0),
                 levels,
+                flats,
                 roof_levels,
                 min_height_m: get("min_height").and_then(parse_height_meters).unwrap_or(0.0),
                 min_level,

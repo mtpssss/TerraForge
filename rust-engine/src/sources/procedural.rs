@@ -134,6 +134,7 @@ pub fn generate_procedural_scene(width: usize, length: usize, seed: u64) -> (Vec
                 is_part: false,
                 height_m: 0.0,
                 levels,
+                flats: 0,
                 roof_levels: 0,
                 min_height_m: 0.0,
                 min_level: 0,
