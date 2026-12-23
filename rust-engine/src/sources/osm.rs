@@ -74,6 +74,9 @@ pub struct OsmLanduse {
 pub struct OsmBarrier {
     pub points: Vec<(f64, f64)>,
     pub kind: String,
+    pub height_m: f64,
+    pub fence_type: Option<String>,
+    pub access: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -708,6 +711,9 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
             data.barriers.push(OsmBarrier {
                 points: pts,
                 kind: barrier.to_string(),
+                height_m: get("height").and_then(parse_height_meters).unwrap_or(0.0),
+                fence_type: get("fence_type").or_else(|| get("wall")).map(|s| s.to_string()),
+                access: get("access").map(|s| s.to_string()),
             });
             continue;
         }
@@ -716,6 +722,9 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
             data.barriers.push(OsmBarrier {
                 points: pts,
                 kind: "tree_row".to_string(),
+                height_m: get("height").and_then(parse_height_meters).unwrap_or(0.0),
+                fence_type: None,
+                access: None,
             });
             continue;
         }

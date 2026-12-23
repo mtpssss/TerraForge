@@ -1,5 +1,6 @@
+use crate::builders::point_in_polygon;
 use crate::config::GenerationConfig;
-use crate::sources::osm::OsmData;
+use crate::sources::osm::{OsmBarrier, OsmData};
 use crate::world::VoxelWorld;
 use std::collections::HashSet;
 
@@ -13,9 +14,8 @@ fn is_connectable_solid(world: &VoxelWorld, x: i32, y: i32, z: i32) -> bool {
         return false;
     }
     let name = world.block_name(id);
-    // Avoid connecting to air/flora/water/carpets/torches
     if name.contains("water")
-        || name.contains("grass") && !name.contains("grass_block")
+        || (name.contains("grass") && !name.contains("grass_block"))
         || name.contains("fern")
         || name.contains("poppy")
         || name.contains("dandelion")
@@ -27,6 +27,7 @@ fn is_connectable_solid(world: &VoxelWorld, x: i32, y: i32, z: i32) -> bool {
         || name.contains("lantern")
         || name.contains("sign")
         || name.contains("button")
+        || name.contains("_slab")
     {
         return false;
     }
@@ -34,15 +35,16 @@ fn is_connectable_solid(world: &VoxelWorld, x: i32, y: i32, z: i32) -> bool {
 }
 
 #[inline]
-fn is_fence_or_wall_at(world: &VoxelWorld, x: i32, y: i32, z: i32, want_wall: bool) -> bool {
+fn is_barrier_match(world: &VoxelWorld, x: i32, y: i32, z: i32, kind: u8) -> bool {
     if !world.in_bounds(x, y, z) {
         return false;
     }
-    let name = world.block_name(world.get_block_id(x, y, z));
-    if want_wall {
-        name.contains("_wall")
-    } else {
-        name.contains("_fence") && !name.contains("fence_gate")
+    let raw = world.block_name(world.get_block_id(x, y, z));
+    let name = raw.split('[').next().unwrap_or(raw);
+    match kind {
+        0 => name.contains("_fence") && !name.contains("fence_gate"),
+        1 => name.contains("_wall"),
+        _ => name == "minecraft:iron_bars",
     }
 }
 
@@ -61,7 +63,6 @@ fn rasterize_polyline_4(pts: &[(f64, f64)], mut f: impl FnMut(i32, i32)) {
             let z = (z0 + dz * t).round() as i32;
             if let Some((px, pz)) = prev {
                 if px != x && pz != z {
-                    // Add orthogonal elbow post so fences never skip diagonally
                     f(x, pz);
                 }
             }
@@ -73,107 +74,176 @@ fn rasterize_polyline_4(pts: &[(f64, f64)], mut f: impl FnMut(i32, i32)) {
     }
 }
 
+/// Infer realistic fence/wall/hedge height (in blocks) and material from OSM tags & surrounding landuse!
+fn infer_barrier_spec(bar: &OsmBarrier, osm: &OsmData, scale: f64) -> (&'static str, i32, u8) {
+    // Check surrounding landuse at barrier midpoint
+    let mid = bar.points.get(bar.points.len() / 2).copied().unwrap_or((0.0, 0.0));
+    let mut zone_kind = "";
+    for lu in &osm.landuses {
+        if point_in_polygon(mid.0, mid.1, &lu.polygon) {
+            if matches!(
+                lu.kind.as_str(),
+                "industrial" | "military" | "commercial" | "school" | "hospital" | "construction"
+            ) {
+                zone_kind = lu.kind.as_str();
+                break;
+            }
+            if zone_kind.is_empty() {
+                zone_kind = lu.kind.as_str();
+            }
+        }
+    }
+    let is_secure_zone = matches!(
+        zone_kind,
+        "industrial" | "military" | "construction" | "school" | "hospital" | "commercial"
+    );
+    let is_private_access = matches!(bar.access.as_deref(), Some("private" | "no"));
+    let ft = bar.fence_type.as_deref().unwrap_or("").to_lowercase();
+
+    match bar.kind.as_str() {
+        "city_wall" => {
+            let h = if bar.height_m > 0.3 {
+                (bar.height_m / scale).round().clamp(2.0, 5.0) as i32
+            } else {
+                3
+            };
+            ("minecraft:stone_brick_wall", h, 1)
+        }
+        "wall" | "retaining_wall" => {
+            let h = if bar.height_m > 0.3 {
+                (bar.height_m / scale).round().clamp(1.0, 4.0) as i32
+            } else if ft == "dry_stone" || zone_kind == "park" {
+                1
+            } else if is_secure_zone {
+                2
+            } else {
+                2
+            };
+            ("minecraft:stone_brick_wall", h, 1)
+        }
+        "hedge" => {
+            let h = if bar.height_m > 0.3 {
+                (bar.height_m / scale).round().clamp(1.0, 3.0) as i32
+            } else if zone_kind == "park" || zone_kind == "garden" {
+                1
+            } else {
+                2
+            };
+            ("minecraft:azalea_leaves[persistent=true]", h, 3)
+        }
+        _ => {
+            // Fence material & height: low 1-block garden/railing vs tall 2-block metal/concrete/security fence!
+            let (mat, kind_code) = if ft.contains("concrete") || ft.contains("panel") || ft.contains("brick") {
+                ("minecraft:stone_brick_wall", 1u8)
+            } else if ft.contains("chain") || ft.contains("metal") || ft.contains("mesh") || ft.contains("iron") || is_secure_zone {
+                ("minecraft:iron_bars", 2u8)
+            } else if zone_kind == "residential" && !is_private_access {
+                ("minecraft:spruce_fence", 0u8)
+            } else {
+                ("minecraft:oak_fence", 0u8)
+            };
+
+            let h = if bar.height_m > 0.3 {
+                (bar.height_m / scale).round().clamp(1.0, 3.0) as i32
+            } else if ft.contains("railing") || ft.contains("low") || ft.contains("picket") || zone_kind == "park" || zone_kind == "garden" {
+                1
+            } else if is_secure_zone || is_private_access || ft.contains("concrete") || ft.contains("security") || ft.contains("panel") {
+                2
+            } else {
+                1
+            };
+            (mat, h, kind_code)
+        }
+    }
+}
+
 pub fn build_details(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig) {
     if !cfg.details.enabled {
         return;
     }
 
-    // Barriers: fences, walls, hedges (4-connected + exact MC connection states!)
-    let fence_id = world.intern_block("minecraft:oak_fence");
-    let wall_id = world.intern_block("minecraft:stone_brick_wall");
-    let hedge_id = world.intern_block("minecraft:azalea_leaves[persistent=true]");
+    let scale = cfg.scale_meters_per_block.max(0.25);
+    let wall_cap_id = world.intern_block("minecraft:stone_brick_slab[type=bottom]");
 
-    let mut placed_fences: HashSet<(i32, i32, i32)> = HashSet::new();
-    let mut placed_walls: HashSet<(i32, i32, i32)> = HashSet::new();
+    // Track (x, y, z, base_name, kind_code: 0=fence, 1=wall, 2=iron_bars)
+    let mut placed_barriers: HashSet<(i32, i32, i32, &'static str, u8)> = HashSet::new();
 
     for bar in &osm.barriers {
-        let (bid, is_fence, is_wall) = match bar.kind.as_str() {
-            "fence" => {
+        match bar.kind.as_str() {
+            "fence" | "wall" | "retaining_wall" | "city_wall" => {
                 if !cfg.details.fences_walls { continue; }
-                (fence_id, true, false)
-            }
-            "wall" | "retaining_wall" => {
-                if !cfg.details.fences_walls { continue; }
-                (wall_id, false, true)
             }
             "hedge" => {
                 if !cfg.vegetation.hedges { continue; }
-                (hedge_id, false, false)
             }
             _ => continue,
-        };
+        }
+        let (mat, h_blocks, kind_code) = infer_barrier_spec(bar, osm, scale);
+        let bid = world.intern_block(mat);
+        let is_hedge = kind_code == 3;
+        let is_masonry_wall = kind_code == 1;
+
         let mut prev_pos: Option<(i32, i32, i32)> = None;
         rasterize_polyline_4(&bar.points, |x, z| {
             if !world.in_bounds_xz(x, z) {
                 return;
             }
             let sy = world.get_surface_y(x, z);
-            let y = sy + 1;
-            world.set_block_id(x, y, z, bid);
-            if is_fence {
-                placed_fences.insert((x, y, z));
-            } else if is_wall {
-                placed_walls.insert((x, y, z));
-            } else if bar.kind == "hedge" {
-                world.set_block_id(x, sy + 2, z, bid);
+            let y_base = sy + 1;
+            for dy in 0..h_blocks {
+                let yy = y_base + dy;
+                world.set_block_id(x, yy, z, bid);
+                if !is_hedge {
+                    placed_barriers.insert((x, yy, z, mat, kind_code));
+                }
             }
-            // Step continuously across 1-block slopes so fences don't break vertically
-            if is_fence || is_wall {
+            // Add crisp slab coping cap on top of tall masonry walls (2+ blocks)
+            if is_masonry_wall && h_blocks >= 2 && world.in_bounds(x, y_base + h_blocks, z) {
+                world.set_block_id(x, y_base + h_blocks, z, wall_cap_id);
+            }
+            // Step continuously across 1-block slopes so fences & walls never break vertically
+            if !is_hedge {
                 if let Some((_px, py, _pz)) = prev_pos {
-                    if (y - py).abs() == 1 {
-                        let lo_y = y.min(py);
-                        let hi_y = y.max(py);
-                        world.set_block_id(x, hi_y, z, bid);
+                    if (y_base - py).abs() == 1 {
+                        let lo_y = y_base.min(py);
+                        let hi_y = y_base.max(py);
                         world.set_block_id(x, lo_y, z, bid);
-                        if is_fence {
-                            placed_fences.insert((x, lo_y, z));
-                            placed_fences.insert((x, hi_y, z));
-                        } else {
-                            placed_walls.insert((x, lo_y, z));
-                            placed_walls.insert((x, hi_y, z));
-                        }
+                        world.set_block_id(x, hi_y, z, bid);
+                        placed_barriers.insert((x, lo_y, z, mat, kind_code));
+                        placed_barriers.insert((x, hi_y, z, mat, kind_code));
                     }
                 }
             }
-            prev_pos = Some((x, y, z));
+            prev_pos = Some((x, y_base, z));
         });
     }
 
-    // Post-pass: compute exact Minecraft connection states so fences & walls render fully joined on load!
-    for &(x, y, z) in &placed_fences {
-        let east = is_fence_or_wall_at(world, x + 1, y, z, false)
+    // Post-pass: compute exact Minecraft connection states on every stacked fence, wall & iron-bar layer!
+    for &(x, y, z, mat, kind_code) in &placed_barriers {
+        let east = is_barrier_match(world, x + 1, y, z, kind_code)
             || is_connectable_solid(world, x + 1, y, z);
-        let west = is_fence_or_wall_at(world, x - 1, y, z, false)
+        let west = is_barrier_match(world, x - 1, y, z, kind_code)
             || is_connectable_solid(world, x - 1, y, z);
-        let north = is_fence_or_wall_at(world, x, y, z - 1, false)
+        let north = is_barrier_match(world, x, y, z - 1, kind_code)
             || is_connectable_solid(world, x, y, z - 1);
-        let south = is_fence_or_wall_at(world, x, y, z + 1, false)
+        let south = is_barrier_match(world, x, y, z + 1, kind_code)
             || is_connectable_solid(world, x, y, z + 1);
-        let state = format!(
-            "minecraft:oak_fence[east={east},north={north},south={south},waterlogged=false,west={west}]"
-        );
-        world.set_block(x, y, z, &state);
-    }
 
-    for &(x, y, z) in &placed_walls {
-        let east = is_fence_or_wall_at(world, x + 1, y, z, true)
-            || is_connectable_solid(world, x + 1, y, z);
-        let west = is_fence_or_wall_at(world, x - 1, y, z, true)
-            || is_connectable_solid(world, x - 1, y, z);
-        let north = is_fence_or_wall_at(world, x, y, z - 1, true)
-            || is_connectable_solid(world, x, y, z - 1);
-        let south = is_fence_or_wall_at(world, x, y, z + 1, true)
-            || is_connectable_solid(world, x, y, z + 1);
-        let straight_ns = north && south && !east && !west;
-        let straight_ew = east && west && !north && !south;
-        let up = !(straight_ns || straight_ew);
-        let e_s = if east { "low" } else { "none" };
-        let w_s = if west { "low" } else { "none" };
-        let n_s = if north { "low" } else { "none" };
-        let s_s = if south { "low" } else { "none" };
-        let state = format!(
-            "minecraft:stone_brick_wall[east={e_s},north={n_s},south={s_s},up={up},waterlogged=false,west={w_s}]"
-        );
+        let state = if kind_code == 1 {
+            let has_above = is_barrier_match(world, x, y + 1, z, 1)
+                || is_connectable_solid(world, x, y + 1, z);
+            let conn_h = if has_above { "tall" } else { "low" };
+            let straight_ns = north && south && !east && !west;
+            let straight_ew = east && west && !north && !south;
+            let up = has_above || !(straight_ns || straight_ew);
+            let e_s = if east { conn_h } else { "none" };
+            let w_s = if west { conn_h } else { "none" };
+            let n_s = if north { conn_h } else { "none" };
+            let s_s = if south { conn_h } else { "none" };
+            format!("{mat}[east={e_s},north={n_s},south={s_s},up={up},waterlogged=false,west={w_s}]")
+        } else {
+            format!("{mat}[east={east},north={north},south={south},waterlogged=false,west={west}]")
+        };
         world.set_block(x, y, z, &state);
     }
 

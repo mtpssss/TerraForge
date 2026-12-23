@@ -27,6 +27,7 @@ struct ArchitecturalKit {
     floor: &'static str,
     light: &'static str,
     door_wood: &'static str,
+    #[allow(dead_code)]
     chimney: &'static str,
     has_balconies: bool,
     has_sills: bool,
@@ -1121,7 +1122,6 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
     let scale = cfg.scale_meters_per_block.max(0.25);
     let ac_id = world.intern_block("minecraft:polished_andesite");
     let skylight_id = world.intern_block("minecraft:glass");
-    let spire_id = world.intern_block("minecraft:iron_bars");
     let lantern_id = world.intern_block("minecraft:lantern");
     let sea_lantern_id = world.intern_block("minecraft:sea_lantern");
     let terrace_deck_id = world.intern_block("minecraft:oak_planks");
@@ -1321,7 +1321,6 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         let balcony_rail_id = world.intern_block(kit.balcony_rail);
         let awning_id = world.intern_block(kit.awning);
         let sill_slab_id = world.intern_block(kit.sill_slab);
-        let chimney_id = world.intern_block(kit.chimney);
         let floor_id = if cfg.palette.override_osm_materials && cfg.palette.floor_block != "auto" {
             world.intern_block(&cfg.palette.floor_block)
         } else {
@@ -2142,38 +2141,175 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             }
         }
 
-        // Chimney on pitched residential/classic/medieval roofs
-        if cfg.buildings.roof_details
-            && matches!(resolved_roof.as_str(), "gabled" | "hipped")
-            && fw >= 7
-            && fl >= 7
-            && (hash2d(x0, z0, b.id) % 2 == 0)
-        {
-            let ch_x = x0 + 2;
-            let ch_z = z0 + 2;
-            if is_in(ch_x, ch_z) {
-                let (top_ch, _) = world.highest_solid_y(ch_x, ch_z);
-                for dy in 1..=3 {
-                    world.set_block_id(ch_x, (top_ch + dy).min(316), ch_z, chimney_id);
+        // Detailed Church / Cathedral Towers, Golden Onion Domes, Bell-Tower (колокольня) & Gilded Crosses!
+        // (Random chimney sticks & naked iron_bars poles on regular houses/towers removed cleanly!)
+        let name_lower = matched_name.as_deref().unwrap_or("").to_lowercase();
+        let is_church = matches!(
+            b.building_type.as_str(),
+            "church" | "cathedral" | "chapel"
+        ) || matched_cat.as_deref() == Some("place_of_worship")
+            || name_lower.contains("церков")
+            || name_lower.contains("храм")
+            || name_lower.contains("собор")
+            || name_lower.contains("часовн")
+            || name_lower.contains("church")
+            || name_lower.contains("cathedral");
+
+        if is_church {
+            let drum_id = world.intern_block("minecraft:white_terracotta");
+            let drum_trim_id = world.intern_block("minecraft:smooth_quartz");
+            let dome_gold_id = world.intern_block("minecraft:gold_block");
+            let cross_id = world.intern_block("minecraft:yellow_concrete");
+            let arch_glass_id = world.intern_block("minecraft:yellow_stained_glass");
+            let bell_id = world.intern_block("minecraft:lantern");
+
+            let build_cupola = |w: &mut VoxelWorld, bx: i32, bz: i32, r: i32, drum_h: i32, with_cross: bool| {
+                let (base_cy, _) = w.highest_solid_y(bx, bz);
+                // 1. White masonry drum with lancet windows & glowing core
+                for dy in 1..=drum_h {
+                    let yy = (base_cy + dy).min(314);
+                    for dz in -r..=r {
+                        for dx in -r..=r {
+                            // Octagonal corner bevel for large drums
+                            if r >= 2 && dx.abs() == r && dz.abs() == r {
+                                continue;
+                            }
+                            let on_rim = dx.abs() == r || dz.abs() == r;
+                            if on_rim {
+                                let is_win = dy >= 2 && dy < drum_h && (dx == 0 || dz == 0);
+                                w.set_block_id(
+                                    bx + dx,
+                                    yy,
+                                    bz + dz,
+                                    if is_win {
+                                        arch_glass_id
+                                    } else if dy == drum_h {
+                                        drum_trim_id
+                                    } else {
+                                        drum_id
+                                    },
+                                );
+                            } else if dy == 1 {
+                                w.set_block_id(bx + dx, yy, bz + dz, drum_id);
+                            } else if dy == 2 && dx == 0 && dz == 0 {
+                                w.set_block_id(bx + dx, yy, bz + dz, bell_id);
+                            } else {
+                                w.set_block_id(bx + dx, yy, bz + dz, air_id);
+                            }
+                        }
+                    }
+                }
+                // 2. Sculpted golden onion dome
+                let dome_base = (base_cy + drum_h + 1).min(315);
+                let bulb_h = (r * 2 + 1).clamp(3, 6);
+                for dy in 0..bulb_h {
+                    let yy = (dome_base + dy).min(316);
+                    let cur_r = if dy == 0 {
+                        r
+                    } else if dy == 1 && r >= 2 {
+                        r
+                    } else if dy == bulb_h - 1 {
+                        0
+                    } else {
+                        (r - 1).max(0)
+                    };
+                    for dz in -cur_r..=cur_r {
+                        for dx in -cur_r..=cur_r {
+                            if cur_r >= 2 && dx.abs() == cur_r && dz.abs() == cur_r {
+                                continue;
+                            }
+                            w.set_block_id(bx + dx, yy, bz + dz, dome_gold_id);
+                        }
+                    }
+                }
+                // 3. Gilded cross crowning the cupola
+                if with_cross {
+                    let top_d = (dome_base + bulb_h).min(316);
+                    w.set_block_id(bx, top_d, bz, dome_gold_id);
+                    w.set_block_id(bx, (top_d + 1).min(317), bz, cross_id);
+                    w.set_block_id(bx, (top_d + 2).min(318), bz, cross_id);
+                    w.set_block_id(bx - 1, (top_d + 1).min(317), bz, cross_id);
+                    w.set_block_id(bx + 1, (top_d + 1).min(317), bz, cross_id);
+                }
+            };
+
+            let sx = cx_f.round() as i32;
+            let sz = cz_f.round() as i32;
+            let main_r = if fw >= 11 && fl >= 11 { 2 } else { 1 };
+            let main_drum_h = if main_r >= 2 { 5 } else { 3 };
+            build_cupola(world, sx, sz, main_r, main_drum_h, true);
+
+            // 4 corner cupolas on large cathedrals/churches (classic Russian five-dome temple!)
+            if area_m2 >= 220.0 && fw >= 13 && fl >= 13 {
+                let off = 4;
+                for (ox, oz) in [(-off, -off), (off, -off), (-off, off), (off, off)] {
+                    if is_in(sx + ox, sz + oz) {
+                        build_cupola(world, sx + ox, sz + oz, 1, 3, true);
+                    }
                 }
             }
-        }
 
-        // Spire finial / communication mast on landmarks & tall towers
-        let sx = cx_f.round() as i32;
-        let sz = cz_f.round() as i32;
-        if matches!(
-            b.building_type.as_str(),
-            "church" | "cathedral" | "mosque" | "tower" | "water_tower"
-        ) || (is_tall_tower && kit.accent_glow)
-        {
-            let (peak_y, _) = world.highest_solid_y(sx, sz);
-            let spire_h = if is_tall_tower && kit.accent_glow { 6 } else { 4 };
-            for dy in 1..=spire_h {
-                world.set_block_id(sx, (peak_y + dy).min(318), sz, spire_id);
-            }
-            if is_tall_tower && kit.accent_glow {
-                world.set_block_id(sx, (peak_y + spire_h + 1).min(318), sz, sea_lantern_id);
+            // Tall Bell Tower (колокольня) rising above the entrance end of medium/large churches!
+            if fw >= 9 || fl >= 9 {
+                let (btx, btz) = if fw >= fl {
+                    (x0 + 2, sz)
+                } else {
+                    (sx, z0 + 2)
+                };
+                if is_in(btx, btz) && ((btx - sx).abs() >= 3 || (btz - sz).abs() >= 3) {
+                    let (bt_base, _) = world.highest_solid_y(btx, btz);
+                    let bt_h = if fw >= 12 || fl >= 12 { 10 } else { 7 };
+                    let br: i32 = 2;
+                    for dy in 1..=bt_h {
+                        let yy = (bt_base + dy).min(314);
+                        let is_belfry = dy >= bt_h - 3 && dy < bt_h;
+                        for dz in -br..=br {
+                            for dx in -br..=br {
+                                let is_corner_bt = dx.abs() == br && dz.abs() == br;
+                                let is_rim_bt = dx.abs() == br || dz.abs() == br;
+                                if is_rim_bt {
+                                    if is_belfry && !is_corner_bt {
+                                        world.set_block_id(btx + dx, yy, btz + dz, air_id);
+                                    } else {
+                                        world.set_block_id(
+                                            btx + dx,
+                                            yy,
+                                            btz + dz,
+                                            if dy == bt_h || is_corner_bt { drum_trim_id } else { drum_id },
+                                        );
+                                    }
+                                } else if dy == bt_h - 4 {
+                                    world.set_block_id(btx + dx, yy, btz + dz, drum_id);
+                                } else if is_belfry && dy == bt_h - 2 && dx == 0 && dz == 0 {
+                                    world.set_block_id(btx + dx, yy, btz + dz, bell_id);
+                                } else {
+                                    world.set_block_id(btx + dx, yy, btz + dz, air_id);
+                                }
+                            }
+                        }
+                    }
+                    // Tapered spire tent roof + small golden bulb + cross atop the bell tower!
+                    let spire_base = (bt_base + bt_h + 1).min(315);
+                    for sdy in 0..4 {
+                        let yy = (spire_base + sdy).min(317);
+                        let sr = (2 - sdy).max(0);
+                        for dz in -sr..=sr {
+                            for dx in -sr..=sr {
+                                world.set_block_id(
+                                    btx + dx,
+                                    yy,
+                                    btz + dz,
+                                    if sdy >= 2 { dome_gold_id } else { roof_id },
+                                );
+                            }
+                        }
+                    }
+                    let ctop = (spire_base + 4).min(317);
+                    world.set_block_id(btx, ctop, btz, cross_id);
+                    world.set_block_id(btx, (ctop + 1).min(318), btz, cross_id);
+                    world.set_block_id(btx - 1, ctop, btz, cross_id);
+                    world.set_block_id(btx + 1, ctop, btz, cross_id);
+                }
             }
         }
 
