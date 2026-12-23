@@ -150,12 +150,21 @@ export const PreviewView: React.FC<PreviewViewProps> = ({ result, onGenerate }) 
       </InteractiveGlassCard>
 
       {result.warnings && result.warnings.length > 0 && (
-        <div className="rounded-xl p-3.5 border border-amber-500/25 bg-amber-500/10 text-[12px] text-amber-600 dark:text-amber-400 space-y-1">
-          <div className="font-medium flex items-center gap-1.5">
-            <AlertTriangle size={14} /> Замечания при загрузке данных
+        <div className="rounded-xl p-3.5 border border-amber-500/25 bg-amber-500/10 text-[12px] text-amber-600 dark:text-amber-400 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="font-medium flex items-center gap-1.5">
+              <AlertTriangle size={14} /> Замечания при загрузке данных
+            </div>
+            <button
+              type="button"
+              onClick={onGenerate}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-medium border border-amber-500/35 hover:bg-amber-500/20 transition-colors"
+            >
+              Повторить генерацию
+            </button>
           </div>
           {result.warnings.map((w, i) => (
-            <div key={i} className="font-mono text-[11px] opacity-90">
+            <div key={i} className="font-mono text-[11px] opacity-90 break-words">
               • {w}
             </div>
           ))}

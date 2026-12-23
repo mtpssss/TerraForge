@@ -7,7 +7,7 @@
 **Перенос реальной карты мира в Minecraft Java Edition с максимальной детализацией.**  
 Собран на **Electron + React + TypeScript + Rust**, оформлен в стиле **Obsidian Glass UI**.
 
-![Version](https://img.shields.io/badge/version-1.4.2-ffffff?style=flat-square&labelColor=09090b)
+![Version](https://img.shields.io/badge/version-1.4.3-ffffff?style=flat-square&labelColor=09090b)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64-ffffff?style=flat-square&labelColor=09090b)
 ![Minecraft](https://img.shields.io/badge/Minecraft-1.18.2%20--%201.21.5-ffffff?style=flat-square&labelColor=09090b)
 ![Engine](https://img.shields.io/badge/engine-Rust%20geo--core-ffffff?style=flat-square&labelColor=09090b)

@@ -226,61 +226,117 @@ fn is_valid_overpass_value(val: &Value) -> bool {
     val.get("elements").and_then(|v| v.as_array()).is_some()
 }
 
+fn format_reqwest_err(e: &reqwest::Error) -> String {
+    use std::error::Error;
+    let kind = if e.is_timeout() {
+        "timeout"
+    } else if e.is_connect() {
+        "connect"
+    } else if e.is_body() {
+        "body"
+    } else {
+        "request"
+    };
+    if let Some(src) = e.source() {
+        format!("{kind}: {src}")
+    } else {
+        format!("{kind}: {e}")
+    }
+}
+
+fn short_host(url: &str) -> &str {
+    url.strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .and_then(|s| s.split('/').next())
+        .unwrap_or(url)
+}
+
+fn try_parse_overpass_resp(resp: reqwest::blocking::Response, host: &str) -> Result<Value, String> {
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("{host}: HTTP {status}"));
+    }
+    let text = resp
+        .text()
+        .map_err(|e| format!("{host}: read {}", format_reqwest_err(&e)))?;
+    let val = serde_json::from_str::<Value>(&text)
+        .map_err(|e| format!("{host}: invalid JSON ({e})"))?;
+    if is_valid_overpass_value(&val) {
+        Ok(val)
+    } else {
+        let rem = val
+            .get("remark")
+            .and_then(|v| v.as_str())
+            .unwrap_or("missing elements");
+        Err(format!("{host}: remark {rem}"))
+    }
+}
+
 fn try_fetch_overpass(client: &Client, query: &str) -> Result<Value, String> {
-    let mut last_err = String::new();
-    let per_ep_timeout = std::time::Duration::from_secs(20);
+    let mut errs: Vec<String> = Vec::new();
+    let per_ep_timeout = std::time::Duration::from_secs(18);
     for (idx, ep) in OVERPASS_ENDPOINTS.iter().enumerate() {
-        let res = client
+        let host = short_host(ep);
+        // 1. Primary POST form request
+        let post_res = client
             .post(*ep)
             .timeout(per_ep_timeout)
             .form(&[("data", query)])
             .send();
-        match res {
-            Ok(resp) if resp.status().is_success() => {
-                match resp.text() {
-                    Ok(text) => match serde_json::from_str::<Value>(&text) {
-                        Ok(val) if is_valid_overpass_value(&val) => return Ok(val),
-                        Ok(val) => {
-                            let rem = val
-                                .get("remark")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("missing elements");
-                            last_err = format!("{ep} remark: {rem}");
-                        }
-                        Err(e) => {
-                            last_err = format!("{ep} invalid JSON: {e}");
-                        }
-                    },
+        let mut need_get_fallback = false;
+        match post_res {
+            Ok(resp) => {
+                let code = resp.status().as_u16();
+                match try_parse_overpass_resp(resp, host) {
+                    Ok(val) => return Ok(val),
                     Err(e) => {
-                        last_err = format!("{ep} read error: {e}");
+                        errs.push(e);
+                        if matches!(code, 405 | 415) {
+                            need_get_fallback = true;
+                        }
                     }
                 }
             }
-            Ok(resp) => {
-                let status = resp.status();
-                last_err = format!("{ep} HTTP {status}");
-                if matches!(status.as_u16(), 429 | 502 | 503 | 504) && idx + 1 < OVERPASS_ENDPOINTS.len() {
-                    std::thread::sleep(std::time::Duration::from_millis(350));
-                }
-            }
             Err(e) => {
-                last_err = format!("{ep} error: {e}");
+                errs.push(format!("{host}: POST {}", format_reqwest_err(&e)));
+                // Some ISPs/proxies reset POST to Overpass while allowing GET
+                need_get_fallback = true;
             }
         }
+
+        // 2. Fallback GET request if POST hit a transport/method error (and query is compact enough for URL)
+        if need_get_fallback && query.len() < 3500 {
+            if let Ok(resp) = client
+                .get(*ep)
+                .timeout(per_ep_timeout)
+                .query(&[("data", query)])
+                .send()
+            {
+                if let Ok(val) = try_parse_overpass_resp(resp, host) {
+                    return Ok(val);
+                }
+            }
+        }
+
+        if idx + 1 < OVERPASS_ENDPOINTS.len() {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
     }
-    Err(last_err)
+    Err(errs.join(" | "))
 }
 
 fn fetch_overpass_value(client: &Client, bbox: &BoundingBox) -> Result<Value, String> {
     let full_q = build_full_query(bbox.south, bbox.west, bbox.north, bbox.east);
-    if let Ok(val) = try_fetch_overpass(client, &full_q) {
-        return Ok(val);
-    }
+    let full_err = match try_fetch_overpass(client, &full_q) {
+        Ok(val) => return Ok(val),
+        Err(e) => e,
+    };
 
     let core_q = build_core_query(bbox.south, bbox.west, bbox.north, bbox.east);
-    if let Ok(val) = try_fetch_overpass(client, &core_q) {
-        return Ok(val);
-    }
+    let core_err = match try_fetch_overpass(client, &core_q) {
+        Ok(val) => return Ok(val),
+        Err(e) => e,
+    };
 
     // Spatial 2x2 split fallback for large areas when single-bbox queries time out
     let lat_span = (bbox.north - bbox.south).abs();
@@ -321,10 +377,10 @@ fn fetch_overpass_value(client: &Client, bbox: &BoundingBox) -> Result<Value, St
         if got_any {
             return Ok(serde_json::json!({ "elements": merged }));
         }
-        return Err(format!("All Overpass endpoints and 2x2 split failed: {last_err}"));
+        return Err(format!("2x2 split failed: {last_err}"));
     }
 
-    Err("All Overpass endpoints failed (full & core queries)".to_string())
+    Err(format!("full: [{full_err}]; core: [{core_err}]"))
 }
 
 pub fn fetch_osm_data(

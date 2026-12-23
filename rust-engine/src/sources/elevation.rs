@@ -59,14 +59,27 @@ pub fn fetch_elevation_grid(
             let raw = match bytes {
                 Some(b) => b,
                 None => {
-                    let resp = client
-                        .get(&url)
-                        .send()
-                        .map_err(|e| format!("DEM fetch failed ({url}): {e}"))?;
-                    if !resp.status().is_success() {
-                        return Err(format!("DEM HTTP {} for {url}", resp.status()));
+                    let mut last_err = String::new();
+                    let mut fetched = None;
+                    for attempt in 0..2 {
+                        match client.get(&url).send() {
+                            Ok(resp) if resp.status().is_success() => {
+                                match resp.bytes() {
+                                    Ok(b) => {
+                                        fetched = Some(b.to_vec());
+                                        break;
+                                    }
+                                    Err(e) => last_err = e.to_string(),
+                                }
+                            }
+                            Ok(resp) => last_err = format!("DEM HTTP {} for {url}", resp.status()),
+                            Err(e) => last_err = format!("DEM fetch failed ({url}): {e}"),
+                        }
+                        if attempt == 0 {
+                            std::thread::sleep(std::time::Duration::from_millis(300));
+                        }
                     }
-                    let b = resp.bytes().map_err(|e| e.to_string())?.to_vec();
+                    let b = fetched.ok_or(last_err)?;
                     if let Some(ref p) = cached_path {
                         if let Some(parent) = p.parent() {
                             fs::create_dir_all(parent).ok();
