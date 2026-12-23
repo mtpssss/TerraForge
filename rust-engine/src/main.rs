@@ -2,6 +2,7 @@ mod anvil;
 mod builders;
 mod config;
 mod geo;
+mod map_art;
 mod nbt;
 mod palette;
 mod preview;

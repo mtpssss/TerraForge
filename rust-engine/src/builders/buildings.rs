@@ -2363,6 +2363,92 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         signs_placed += 1;
                     }
                 }
+
+                // Place glowing item-frame plaque (custom 128x128 shop logo or Russian blue house-number plate!)
+                // Strictly on an adjacent wall block beside the door (NEVER on the door itself!).
+                let frame_kind = if is_church {
+                    "church"
+                } else if is_pharmacy {
+                    "pharmacy"
+                } else if is_cafe_like {
+                    "cafe"
+                } else if is_bank {
+                    "bank"
+                } else if matches!(shop_cat, "supermarket" | "convenience" | "grocery" | "mall" | "butcher") {
+                    "supermarket"
+                } else if matches!(shop_cat, "school" | "kindergarten" | "university" | "college") {
+                    "school"
+                } else if matches!(shop_cat, "hospital" | "clinic") {
+                    "hospital"
+                } else if is_retail {
+                    "shop"
+                } else if matched_num.is_some() {
+                    "house"
+                } else {
+                    "shop"
+                };
+
+                let (frame_title, frame_sub) = if frame_kind == "house" {
+                    let num = matched_num.clone().unwrap_or_default();
+                    let st = matched_street
+                        .as_deref()
+                        .map(format_street_sign)
+                        .unwrap_or_default();
+                    (num, st)
+                } else {
+                    let t = matched_name
+                        .as_deref()
+                        .map(|s| truncate_sign(s, 12))
+                        .unwrap_or_else(|| poi_category_ru(shop_cat).to_string());
+                    let s = if let Some(ref num) = matched_num {
+                        format!("д. {num}")
+                    } else {
+                        matched_cat
+                            .as_deref()
+                            .map(poi_category_ru)
+                            .unwrap_or("")
+                            .to_string()
+                    };
+                    (t, s)
+                };
+
+                if !frame_title.is_empty() || !frame_sub.is_empty() {
+                    let mc_facing: u8 = match sfacing {
+                        "north" => 2,
+                        "south" => 3,
+                        "west" => 4,
+                        _ => 5,
+                    };
+                    // Prefer right side of door (offsets +1, +2 for double doors, or -2 far left)
+                    let candidates = [(1i32, start_y + 2), (2i32, start_y + 2), (-2i32, start_y + 2), (1i32, start_y + 3)];
+                    for (k, fy) in candidates {
+                        let wx = dx + k * snz;
+                        let wz = dz - k * snx;
+                        let fx = wx + snx;
+                        let fz = wz + snz;
+                        if Some((wx, wz)) == second_door_pos || Some((wx, wz)) == door_pos {
+                            continue;
+                        }
+                        if !is_in(wx, wz) || !world.in_bounds(fx, fy, fz) {
+                            continue;
+                        }
+                        if world.get_block_id(wx, fy, wz) == 0 {
+                            continue;
+                        }
+                        if world.get_block_id(fx, fy, fz) == 0 {
+                            world.add_item_frame(crate::world::ItemFrameEntity {
+                                x: fx,
+                                y: fy,
+                                z: fz,
+                                facing: mc_facing,
+                                kind: frame_kind.to_string(),
+                                title: frame_title.clone(),
+                                subtitle: frame_sub.clone(),
+                            });
+                            break;
+                        }
+                    }
+                }
             }
         }
     }

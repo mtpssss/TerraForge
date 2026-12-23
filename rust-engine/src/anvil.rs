@@ -1,4 +1,5 @@
 use crate::config::GenerationConfig;
+use crate::map_art;
 use crate::nbt::NbtTag;
 use crate::world::VoxelWorld;
 use std::collections::{BTreeMap, HashMap};
@@ -327,6 +328,187 @@ pub fn export_anvil_world(
         f.write_all(&locations).map_err(|e| e.to_string())?;
         f.write_all(&timestamps).map_err(|e| e.to_string())?;
         f.write_all(&body).map_err(|e| e.to_string())?;
+    }
+
+    // Export custom glow_item_frame address plaques & shop logo maps (entities/r.X.Z.mca + data/map_<id>.dat)
+    if !world.item_frames.is_empty() {
+        let data_dir = world_dir.join("data");
+        let entities_dir = world_dir.join("entities");
+        fs::create_dir_all(&data_dir).map_err(|e| format!("Failed to create data dir: {e}"))?;
+        fs::create_dir_all(&entities_dir).map_err(|e| format!("Failed to create entities dir: {e}"))?;
+
+        let mut map_cache: HashMap<(String, String, String), i32> = HashMap::new();
+        let mut next_map_id: i32 = 0;
+        let mut entity_regions: BTreeMap<(i32, i32), Vec<(i32, i32, Vec<NbtTag>)>> = BTreeMap::new();
+        let mut uuid_counter: i32 = 1;
+
+        for (&(cx, cz), frames) in &world.item_frames {
+            let mut ents = Vec::new();
+            for fr in frames {
+                // Guarantee backing wall is solid & frame cell itself is air (never floating or buried!)
+                let (nx, nz, yaw) = match fr.facing {
+                    2 => (0i32, -1i32, 180.0f32), // north (-z)
+                    3 => (0i32, 1i32, 0.0f32),    // south (+z)
+                    4 => (-1i32, 0i32, 90.0f32),  // west (-x)
+                    _ => (1i32, 0i32, -90.0f32),  // east (+x)
+                };
+                if !world.in_bounds(fr.x, fr.y, fr.z)
+                    || world.get_block_id(fr.x, fr.y, fr.z) != 0
+                    || !world.in_bounds(fr.x - nx, fr.y, fr.z - nz)
+                    || world.get_block_id(fr.x - nx, fr.y, fr.z - nz) == 0
+                {
+                    continue;
+                }
+
+                let cache_key = (fr.kind.clone(), fr.title.clone(), fr.subtitle.clone());
+                let map_id = if let Some(&id) = map_cache.get(&cache_key) {
+                    id
+                } else {
+                    if next_map_id >= 4000 {
+                        continue;
+                    }
+                    let id = next_map_id;
+                    next_map_id += 1;
+                    let colors = map_art::render_plaque_map(&fr.kind, &fr.title, &fr.subtitle);
+                    let mut mdata = NbtTag::compound();
+                    mdata.insert("scale".to_string(), NbtTag::Byte(0));
+                    mdata.insert("dimension".to_string(), NbtTag::String("minecraft:overworld".to_string()));
+                    mdata.insert("trackingPosition".to_string(), NbtTag::Byte(0));
+                    mdata.insert("unlimitedTracking".to_string(), NbtTag::Byte(0));
+                    mdata.insert("locked".to_string(), NbtTag::Byte(1));
+                    mdata.insert("xCenter".to_string(), NbtTag::Int(0));
+                    mdata.insert("zCenter".to_string(), NbtTag::Int(0));
+                    mdata.insert("banners".to_string(), NbtTag::List(10, vec![]));
+                    mdata.insert("frames".to_string(), NbtTag::List(10, vec![]));
+                    mdata.insert("colors".to_string(), NbtTag::ByteArray(colors));
+
+                    let mut mroot = NbtTag::compound();
+                    mroot.insert("DataVersion".to_string(), NbtTag::Int(data_version));
+                    mroot.insert("data".to_string(), NbtTag::Compound(mdata));
+                    let gz = NbtTag::Compound(mroot)
+                        .write_root_gzip("")
+                        .map_err(|e| format!("Failed to encode map_{id}.dat: {e}"))?;
+                    let mp = data_dir.join(format!("map_{id}.dat"));
+                    fs::write(&mp, gz).map_err(|e| format!("Failed to write {mp:?}: {e}"))?;
+                    map_cache.insert(cache_key, id);
+                    id
+                };
+
+                let mut item = NbtTag::compound();
+                item.insert("id".to_string(), NbtTag::String("minecraft:filled_map".to_string()));
+                if data_version >= 3837 {
+                    // MC 1.20.5+ Data Components schema
+                    item.insert("count".to_string(), NbtTag::Int(1));
+                    let mut comps = NbtTag::compound();
+                    comps.insert("minecraft:map_id".to_string(), NbtTag::Int(map_id));
+                    item.insert("components".to_string(), NbtTag::Compound(comps));
+                } else {
+                    // MC 1.18.2 - 1.20.4 legacy NBT schema
+                    item.insert("Count".to_string(), NbtTag::Byte(1));
+                    let mut tag = NbtTag::compound();
+                    tag.insert("map".to_string(), NbtTag::Int(map_id));
+                    item.insert("tag".to_string(), NbtTag::Compound(tag));
+                }
+
+                let mut ent = NbtTag::compound();
+                ent.insert("id".to_string(), NbtTag::String("minecraft:glow_item_frame".to_string()));
+                ent.insert("TileX".to_string(), NbtTag::Int(fr.x));
+                ent.insert("TileY".to_string(), NbtTag::Int(fr.y));
+                ent.insert("TileZ".to_string(), NbtTag::Int(fr.z));
+                ent.insert("Facing".to_string(), NbtTag::Byte(fr.facing as i8));
+                ent.insert("ItemRotation".to_string(), NbtTag::Byte(0));
+                ent.insert("Fixed".to_string(), NbtTag::Byte(1));
+                ent.insert("Invisible".to_string(), NbtTag::Byte(0));
+                ent.insert("Invulnerable".to_string(), NbtTag::Byte(1));
+                ent.insert(
+                    "Pos".to_string(),
+                    NbtTag::List(
+                        6,
+                        vec![
+                            NbtTag::Double(fr.x as f64 + 0.5 - nx as f64 * 0.46875),
+                            NbtTag::Double(fr.y as f64 + 0.5),
+                            NbtTag::Double(fr.z as f64 + 0.5 - nz as f64 * 0.46875),
+                        ],
+                    ),
+                );
+                ent.insert(
+                    "Rotation".to_string(),
+                    NbtTag::List(5, vec![NbtTag::Float(yaw), NbtTag::Float(0.0)]),
+                );
+                let uid = uuid_counter;
+                uuid_counter += 1;
+                ent.insert(
+                    "UUID".to_string(),
+                    NbtTag::IntArray(vec![0x54464F52u32 as i32, fr.x, fr.z, uid]),
+                );
+                ent.insert("Item".to_string(), NbtTag::Compound(item));
+                ents.push(NbtTag::Compound(ent));
+            }
+            if !ents.is_empty() {
+                entity_regions
+                    .entry((cx.div_euclid(32), cz.div_euclid(32)))
+                    .or_default()
+                    .push((cx, cz, ents));
+            }
+        }
+
+        if next_map_id > 0 {
+            let mut id_data = NbtTag::compound();
+            id_data.insert("map".to_string(), NbtTag::Int(next_map_id - 1));
+            let mut id_root = NbtTag::compound();
+            id_root.insert("DataVersion".to_string(), NbtTag::Int(data_version));
+            id_root.insert("data".to_string(), NbtTag::Compound(id_data));
+            let gz = NbtTag::Compound(id_root)
+                .write_root_gzip("")
+                .map_err(|e| format!("Failed to encode idcounts.dat: {e}"))?;
+            fs::write(data_dir.join("idcounts.dat"), gz)
+                .map_err(|e| format!("Failed to write idcounts.dat: {e}"))?;
+        }
+
+        for ((rx, rz), chunk_ents) in entity_regions {
+            let mut locations = vec![0u8; 4096];
+            let mut timestamps = vec![0u8; 4096];
+            let mut body: Vec<u8> = Vec::new();
+            let mut current_sector: u32 = 2;
+
+            for (cx, cz, ents) in chunk_ents {
+                let mut eroot = NbtTag::compound();
+                eroot.insert("DataVersion".to_string(), NbtTag::Int(data_version));
+                eroot.insert("Position".to_string(), NbtTag::IntArray(vec![cx, cz]));
+                eroot.insert("Entities".to_string(), NbtTag::List(10, ents));
+                let compressed = NbtTag::Compound(eroot)
+                    .write_root_zlib("")
+                    .map_err(|e| format!("Zlib error on entity chunk ({cx},{cz}): {e}"))?;
+
+                let payload_len = (compressed.len() + 1) as u32;
+                let total_len = payload_len + 4;
+                let sector_count = (total_len + 4095) / 4096;
+
+                let lx = cx.rem_euclid(32) as usize;
+                let lz = cz.rem_euclid(32) as usize;
+                let h_idx = (lx + lz * 32) * 4;
+                locations[h_idx] = ((current_sector >> 16) & 0xFF) as u8;
+                locations[h_idx + 1] = ((current_sector >> 8) & 0xFF) as u8;
+                locations[h_idx + 2] = (current_sector & 0xFF) as u8;
+                locations[h_idx + 3] = sector_count.min(255) as u8;
+                timestamps[h_idx..h_idx + 4].copy_from_slice(&now_secs.to_be_bytes());
+
+                body.extend_from_slice(&payload_len.to_be_bytes());
+                body.push(2);
+                body.extend_from_slice(&compressed);
+                let pad = (sector_count * 4096) as usize - total_len as usize;
+                if pad > 0 {
+                    body.resize(body.len() + pad, 0);
+                }
+                current_sector += sector_count;
+            }
+
+            let emca = entities_dir.join(format!("r.{rx}.{rz}.mca"));
+            let mut f = File::create(&emca).map_err(|e| format!("Failed to write {emca:?}: {e}"))?;
+            f.write_all(&locations).map_err(|e| e.to_string())?;
+            f.write_all(&timestamps).map_err(|e| e.to_string())?;
+            f.write_all(&body).map_err(|e| e.to_string())?;
+        }
     }
 
     // Write level.dat

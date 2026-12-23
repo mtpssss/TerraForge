@@ -13,6 +13,18 @@ pub struct SignEntity {
     pub lines: [String; 4],
 }
 
+#[derive(Debug, Clone)]
+pub struct ItemFrameEntity {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    /// Minecraft facing byte: 2=north(-z), 3=south(+z), 4=west(-x), 5=east(+x)
+    pub facing: u8,
+    pub kind: String,
+    pub title: String,
+    pub subtitle: String,
+}
+
 /// Compact block-state voxel buffer with string interning and per-column biomes & heightmap.
 pub struct VoxelWorld {
     pub width: usize,
@@ -32,6 +44,8 @@ pub struct VoxelWorld {
     pub sections: HashMap<(i32, i32, i32), Box<[u16; 4096]>>,
     /// Placed sign block entities (real house numbers, shop names, street addresses)
     pub signs: HashMap<(i32, i32), Vec<SignEntity>>,
+    /// Placed glow item frames holding custom 128x128 house plaques & shop logo maps
+    pub item_frames: HashMap<(i32, i32), Vec<ItemFrameEntity>>,
     /// Optional exact cutout mask (width * length); when Some, writes outside are ignored
     pub clip_mask: Option<Vec<bool>>,
     /// Global block exclusions -> smart replacement base block ID
@@ -57,6 +71,7 @@ impl VoxelWorld {
             biomes: vec![0; width * length],
             sections: HashMap::new(),
             signs: HashMap::new(),
+            item_frames: HashMap::new(),
             clip_mask: None,
             excluded_map: HashMap::new(),
             placed_blocks: 0,
@@ -73,6 +88,19 @@ impl VoxelWorld {
             .entry((cx, cz))
             .or_default()
             .push(SignEntity { x, y, z, lines });
+        true
+    }
+
+    pub fn add_item_frame(&mut self, frame: ItemFrameEntity) -> bool {
+        if !self.in_bounds(frame.x, frame.y, frame.z) || !self.is_clipped_in(frame.x, frame.z) {
+            return false;
+        }
+        let cx = frame.x.div_euclid(16);
+        let cz = frame.z.div_euclid(16);
+        self.item_frames
+            .entry((cx, cz))
+            .or_default()
+            .push(frame);
         true
     }
 
