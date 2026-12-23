@@ -27,9 +27,9 @@ pub fn fetch_elevation_grid(
     let min_ty = ty0.min(ty1).floor() as i32;
     let max_ty = ty0.max(ty1).floor() as i32;
 
-    // Protect against accidentally requesting hundreds of tiles
+    // Protect against accidentally requesting hundreds of tiles (raised for 4096x4096 maps)
     let tile_count = ((max_tx - min_tx + 1) * (max_ty - min_ty + 1)).max(0) as usize;
-    let eff_z = if tile_count > 36 { z.saturating_sub(2).max(8) } else { z };
+    let eff_z = if tile_count > 100 { z.saturating_sub(2).max(8) } else if tile_count > 64 { z.saturating_sub(1).max(8) } else { z };
 
     let (tx0, ty0) = latlon_to_tile_f64(geo.bbox.north, geo.bbox.west, eff_z);
     let (tx1, ty1) = latlon_to_tile_f64(geo.bbox.south, geo.bbox.east, eff_z);

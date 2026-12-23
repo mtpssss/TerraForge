@@ -26,6 +26,9 @@ pub struct OsmBuilding {
     pub roof_height_m: f64,
     pub building_type: String,
     pub building_use: Option<String>,
+    pub name: Option<String>,
+    pub addr_housenumber: Option<String>,
+    pub addr_street: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +83,16 @@ pub struct OsmNodeFeature {
     pub leaf_type: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct OsmPoi {
+    pub x: f64,
+    pub z: f64,
+    pub name: Option<String>,
+    pub category: Option<String>, // shop / amenity / tourism / office
+    pub addr_housenumber: Option<String>,
+    pub addr_street: Option<String>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct OsmData {
     pub buildings: Vec<OsmBuilding>,
@@ -90,6 +103,7 @@ pub struct OsmData {
     pub landuses: Vec<OsmLanduse>,
     pub barriers: Vec<OsmBarrier>,
     pub nodes: Vec<OsmNodeFeature>,
+    pub pois: Vec<OsmPoi>,
 }
 
 fn parse_number(s: &str) -> Option<f64> {
@@ -167,6 +181,10 @@ pub fn fetch_osm_data(
           node[\"historic\"~\"monument|memorial\"]({s},{w},{n},{e});\
           node[\"power\"~\"tower|pole\"]({s},{w},{n},{e});\
           node[\"barrier\"=\"bollard\"]({s},{w},{n},{e});\
+          node[\"shop\"]({s},{w},{n},{e});\
+          node[\"amenity\"~\"cafe|restaurant|pharmacy|bank|school|hospital|cinema|theatre|fuel|post_office|police|library|marketplace|bar|pub|fast_food\"]({s},{w},{n},{e});\
+          node[\"tourism\"~\"museum|hotel|attraction|viewpoint\"]({s},{w},{n},{e});\
+          node[\"addr:housenumber\"]({s},{w},{n},{e});\
         );\
         out body; >; out skel qt;",
         s = bbox.south,
@@ -291,6 +309,28 @@ fn parse_overpass_json(text: &str, geo: &GeoTransform) -> Result<OsmData, String
                     leaf_type: get("leaf_type").or_else(|| get("species")).map(|s| s.to_string()),
                 });
             }
+
+            // Collect real-world shops, cafes, schools, banks, house numbers & addresses for cross-checking buildings!
+            let poi_name = get("name:ru").or_else(|| get("name")).or_else(|| get("brand")).map(|s| s.to_string());
+            let poi_cat = get("shop")
+                .or_else(|| get("amenity"))
+                .or_else(|| get("tourism"))
+                .or_else(|| get("office"))
+                .map(|s| s.to_string());
+            let poi_num = get("addr:housenumber").map(|s| s.to_string());
+            let poi_street = get("addr:street").map(|s| s.to_string());
+            if poi_name.is_some() || poi_cat.is_some() || poi_num.is_some() {
+                if get("natural") != Some("tree") && get("highway") != Some("street_lamp") {
+                    data.pois.push(OsmPoi {
+                        x,
+                        z,
+                        name: poi_name,
+                        category: poi_cat,
+                        addr_housenumber: poi_num,
+                        addr_street: poi_street,
+                    });
+                }
+            }
         }
     }
 
@@ -370,7 +410,11 @@ fn parse_overpass_json(text: &str, geo: &GeoTransform) -> Result<OsmData, String
                     building_use: get("building:use")
                         .or_else(|| get("amenity"))
                         .or_else(|| get("shop"))
+                        .or_else(|| get("tourism"))
                         .map(|s| s.to_string()),
+                    name: get("name:ru").or_else(|| get("name")).or_else(|| get("brand")).map(|s| s.to_string()),
+                    addr_housenumber: get("addr:housenumber").map(|s| s.to_string()),
+                    addr_street: get("addr:street").map(|s| s.to_string()),
                 });
             }
             continue;
@@ -593,7 +637,11 @@ fn parse_overpass_json(text: &str, geo: &GeoTransform) -> Result<OsmData, String
                 building_use: get("building:use")
                     .or_else(|| get("amenity"))
                     .or_else(|| get("shop"))
+                    .or_else(|| get("tourism"))
                     .map(|s| s.to_string()),
+                name: get("name:ru").or_else(|| get("name")).or_else(|| get("brand")).map(|s| s.to_string()),
+                addr_housenumber: get("addr:housenumber").map(|s| s.to_string()),
+                addr_street: get("addr:street").map(|s| s.to_string()),
             });
         }
     }

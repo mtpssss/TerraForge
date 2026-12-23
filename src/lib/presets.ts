@@ -431,8 +431,8 @@ export function estimateAreaBlocks(bbox: BoundingBox, scaleMetersPerBlock: numbe
   const metersW = Math.abs(bbox.east - bbox.west) * (Math.PI / 180) * 6378137 * cosLat;
   const metersH = Math.abs(bbox.north - bbox.south) * (Math.PI / 180) * 6378137;
   const s = Math.max(0.25, Math.min(25, scaleMetersPerBlock));
-  const width = Math.max(32, Math.min(2048, Math.round(metersW / s)));
-  const length = Math.max(32, Math.min(2048, Math.round(metersH / s)));
+  const width = Math.max(32, Math.min(4096, Math.round(metersW / s)));
+  const length = Math.max(32, Math.min(4096, Math.round(metersH / s)));
   const chunks = Math.ceil(width / 16) * Math.ceil(length / 16);
   return {
     metersW: Math.round(metersW),

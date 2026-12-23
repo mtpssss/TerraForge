@@ -146,6 +146,9 @@ pub fn generate_procedural_scene(width: usize, length: usize, seed: u64) -> (Vec
                 roof_height_m: 3.5,
                 building_type: "yes".to_string(),
                 building_use: None,
+                name: Some(format!("Дом №{bid}")),
+                addr_housenumber: Some(format!("{bid}")),
+                addr_street: Some("ул. Центральная".to_string()),
             });
             bid += 1;
         }

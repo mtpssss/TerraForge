@@ -22,8 +22,8 @@ impl GeoTransform {
         let meters_h = (bbox.north - bbox.south).abs() * (PI / 180.0) * EARTH_RADIUS;
 
         let scale = scale_meters_per_block.clamp(0.25, 25.0);
-        let width = (meters_w / scale).round().clamp(32.0, 2048.0) as usize;
-        let length = (meters_h / scale).round().clamp(32.0, 2048.0) as usize;
+        let width = (meters_w / scale).round().clamp(32.0, 4096.0) as usize;
+        let length = (meters_h / scale).round().clamp(32.0, 4096.0) as usize;
 
         Self {
             origin_lon: bbox.west,

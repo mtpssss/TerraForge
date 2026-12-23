@@ -160,7 +160,95 @@ fn build_chunk_nbt(world: &VoxelWorld, cx: i32, cz: i32, data_version: i32) -> N
     heightmaps.insert("WORLD_SURFACE".to_string(), NbtTag::LongArray(packed_hm));
     root.insert("Heightmaps".to_string(), NbtTag::Compound(heightmaps));
 
-    root.insert("block_entities".to_string(), NbtTag::List(10, vec![]));
+    // Encode real OSM shop/house-number/address signs into chunk block_entities
+    let mut block_entities = Vec::new();
+    if let Some(chunk_signs) = world.signs.get(&(cx, cz)) {
+        for s in chunk_signs {
+            let mut be = NbtTag::compound();
+            be.insert("id".to_string(), NbtTag::String("minecraft:sign".to_string()));
+            be.insert("x".to_string(), NbtTag::Int(s.x));
+            be.insert("y".to_string(), NbtTag::Int(s.y));
+            be.insert("z".to_string(), NbtTag::Int(s.z));
+            be.insert("keepPacked".to_string(), NbtTag::Byte(0));
+
+            if data_version >= 4325 {
+                // MC 1.21.5+ text components are plain literal strings or SNBT compounds (not JSON strings)
+                let plain_lines: Vec<NbtTag> = s
+                    .lines
+                    .iter()
+                    .map(|line| NbtTag::String(line.replace(['\r', '\n'], " ")))
+                    .collect();
+                let mut front = NbtTag::compound();
+                front.insert("has_glowing_text".to_string(), NbtTag::Byte(0));
+                front.insert("color".to_string(), NbtTag::String("black".to_string()));
+                front.insert("messages".to_string(), NbtTag::List(8, plain_lines));
+                let mut back = NbtTag::compound();
+                back.insert("has_glowing_text".to_string(), NbtTag::Byte(0));
+                back.insert("color".to_string(), NbtTag::String("black".to_string()));
+                back.insert(
+                    "messages".to_string(),
+                    NbtTag::List(
+                        8,
+                        vec![
+                            NbtTag::String(String::new()),
+                            NbtTag::String(String::new()),
+                            NbtTag::String(String::new()),
+                            NbtTag::String(String::new()),
+                        ],
+                    ),
+                );
+                be.insert("is_waxed".to_string(), NbtTag::Byte(1));
+                be.insert("front_text".to_string(), NbtTag::Compound(front));
+                be.insert("back_text".to_string(), NbtTag::Compound(back));
+            } else {
+                let json_lines: Vec<NbtTag> = s
+                    .lines
+                    .iter()
+                    .map(|line| {
+                        let clean = line.replace(['\r', '\n'], " ");
+                        let escaped = clean.replace('\\', "\\\\").replace('"', "\\\"");
+                        NbtTag::String(format!("{{\"text\":\"{escaped}\"}}"))
+                    })
+                    .collect();
+
+                if data_version >= 3463 {
+                    // MC 1.20.x - 1.21.4 front_text / back_text schema (JSON strings)
+                    let mut front = NbtTag::compound();
+                    front.insert("has_glowing_text".to_string(), NbtTag::Byte(0));
+                    front.insert("color".to_string(), NbtTag::String("black".to_string()));
+                    front.insert("messages".to_string(), NbtTag::List(8, json_lines));
+                    let mut back = NbtTag::compound();
+                    back.insert("has_glowing_text".to_string(), NbtTag::Byte(0));
+                    back.insert("color".to_string(), NbtTag::String("black".to_string()));
+                    back.insert(
+                        "messages".to_string(),
+                        NbtTag::List(
+                            8,
+                            vec![
+                                NbtTag::String("{\"text\":\"\"}".to_string()),
+                                NbtTag::String("{\"text\":\"\"}".to_string()),
+                                NbtTag::String("{\"text\":\"\"}".to_string()),
+                                NbtTag::String("{\"text\":\"\"}".to_string()),
+                            ],
+                        ),
+                    );
+                    be.insert("is_waxed".to_string(), NbtTag::Byte(1));
+                    be.insert("front_text".to_string(), NbtTag::Compound(front));
+                    be.insert("back_text".to_string(), NbtTag::Compound(back));
+                } else {
+                    // MC 1.18.2 - 1.19.4 legacy sign schema
+                    be.insert("Color".to_string(), NbtTag::String("black".to_string()));
+                    be.insert("GlowingText".to_string(), NbtTag::Byte(0));
+                    for (i, tag) in json_lines.into_iter().enumerate() {
+                        be.insert(format!("Text{}", i + 1), tag);
+                    }
+                }
+            }
+            block_entities.push(NbtTag::Compound(be));
+        }
+    }
+
+    root.insert("block_entities".to_string(), NbtTag::List(10, block_entities));
     root.insert("entities".to_string(), NbtTag::List(10, vec![]));
     root.insert("fluid_ticks".to_string(), NbtTag::List(10, vec![]));
     root.insert("block_ticks".to_string(), NbtTag::List(10, vec![]));

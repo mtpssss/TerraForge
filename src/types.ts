@@ -197,6 +197,8 @@ export interface GenerationResult {
   railways: number;
   water_bodies: number;
   trees_nodes: number;
+  signs_placed?: number;
+  pois_loaded?: number;
   elapsed_ms: number;
   used_offline_fallback: boolean;
   warnings: string[];

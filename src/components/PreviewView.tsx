@@ -122,6 +122,11 @@ export const PreviewView: React.FC<PreviewViewProps> = ({ result, onGenerate }) 
             TOP-DOWN HILLSHADE PREVIEW · {result.width}×{result.length} blocks · {result.chunks} chunks
           </span>
           <span className="flex items-center gap-3">
+            {Boolean(result.signs_placed) && (
+              <span title="Табличек с названиями и номерами домов">
+                🪧 {result.signs_placed}
+              </span>
+            )}
             <span className="flex items-center gap-1">
               <Droplets size={11} /> {result.water_bodies}
             </span>

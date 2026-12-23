@@ -20,7 +20,7 @@ pub fn fetch_satellite_grid(
     let mut min_ty = ty0.min(ty1).floor() as i32;
     let mut max_ty = ty0.max(ty1).floor() as i32;
 
-    while ((max_tx - min_tx + 1) * (max_ty - min_ty + 1)) > 36 && z > 12 {
+    while ((max_tx - min_tx + 1) * (max_ty - min_ty + 1)) > 100 && z > 12 {
         z -= 1;
         let (tx0, ty0) = latlon_to_tile_f64(geo.bbox.north, geo.bbox.west, z);
         let (tx1, ty1) = latlon_to_tile_f64(geo.bbox.south, geo.bbox.east, z);

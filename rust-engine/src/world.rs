@@ -5,6 +5,14 @@ pub const MAX_Y: i32 = 319;
 #[allow(dead_code)]
 pub const WORLD_HEIGHT: usize = 384;
 
+#[derive(Debug, Clone)]
+pub struct SignEntity {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub lines: [String; 4],
+}
+
 /// Compact block-state voxel buffer with string interning and per-column biomes & heightmap.
 pub struct VoxelWorld {
     pub width: usize,
@@ -16,12 +24,14 @@ pub struct VoxelWorld {
     pub biome_palette: Vec<String>,
     biome_map: HashMap<String, u8>,
     /// Sparse columns: each (x, z) stores blocks from MIN_Y..=top_y or direct map for speed.
-    /// For memory efficiency on large 2048x2048 maps, we store a sparse Vec<u16> per column
+    /// For memory efficiency on large 4096x4096 maps, we store a sparse Vec<u16> per column
     /// covering [col_base..=col_top] plus explicit overrides above terrain.
     pub surface_y: Vec<i32>,
     pub biomes: Vec<u8>,
     /// Chunks keyed by (cx, cz), each holding 16x16x24 sections lazily allocated
     pub sections: HashMap<(i32, i32, i32), Box<[u16; 4096]>>,
+    /// Placed sign block entities (real house numbers, shop names, street addresses)
+    pub signs: HashMap<(i32, i32), Vec<SignEntity>>,
     /// Optional exact cutout mask (width * length); when Some, writes outside are ignored
     pub clip_mask: Option<Vec<bool>>,
     /// Global block exclusions -> smart replacement base block ID
@@ -46,10 +56,24 @@ impl VoxelWorld {
             surface_y: vec![64; width * length],
             biomes: vec![0; width * length],
             sections: HashMap::new(),
+            signs: HashMap::new(),
             clip_mask: None,
             excluded_map: HashMap::new(),
             placed_blocks: 0,
         }
+    }
+
+    pub fn add_sign(&mut self, x: i32, y: i32, z: i32, lines: [String; 4]) -> bool {
+        if !self.in_bounds(x, y, z) || !self.is_clipped_in(x, z) {
+            return false;
+        }
+        let cx = x.div_euclid(16);
+        let cz = z.div_euclid(16);
+        self.signs
+            .entry((cx, cz))
+            .or_default()
+            .push(SignEntity { x, y, z, lines });
+        true
     }
 
     /// Smart fallback block when a user explicitly excludes a block ID in the Blocks tab.

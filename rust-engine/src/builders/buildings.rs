@@ -974,10 +974,45 @@ fn set_if_air(world: &mut VoxelWorld, x: i32, y: i32, z: i32, bid: u16) {
     }
 }
 
-pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig) {
-    if !cfg.buildings.enabled {
-        return;
+fn poi_category_ru(cat: &str) -> &'static str {
+    match cat {
+        "supermarket" => "Супермаркет",
+        "convenience" | "grocery" | "bakery" | "butcher" | "shop" => "Магазин",
+        "mall" | "department_store" => "ТЦ",
+        "clothes" | "shoes" => "Одежда",
+        "electronics" | "mobile_phone" => "Электроника",
+        "cafe" | "coffee" => "Кафе",
+        "restaurant" | "fast_food" => "Ресторан",
+        "bar" | "pub" => "Бар",
+        "pharmacy" => "Аптека",
+        "bank" | "atm" => "Банк",
+        "school" | "kindergarten" => "Школа",
+        "university" | "college" => "Университет",
+        "hospital" | "clinic" => "Больница",
+        "hotel" | "hostel" | "guest_house" => "Отель",
+        "museum" => "Музей",
+        "theatre" => "Театр",
+        "cinema" => "Кинотеатр",
+        "library" => "Библиотека",
+        "post_office" => "Почта",
+        "police" => "Полиция",
+        "fuel" => "АЗС",
+        "office" => "Офис",
+        _ => "",
     }
+}
+
+fn truncate_sign(s: &str, max_chars: usize) -> String {
+    let mut chars = s.trim().chars();
+    let out: String = chars.by_ref().take(max_chars).collect();
+    out
+}
+
+pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig) -> usize {
+    if !cfg.buildings.enabled {
+        return 0;
+    }
+    let mut signs_placed = 0usize;
 
     let scale = cfg.scale_meters_per_block.max(0.25);
     let ac_id = world.intern_block("minecraft:polished_andesite");
@@ -1078,9 +1113,48 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         let base_y = elevs[elevs.len() / 2];
 
         let area_m2 = polygon_area_blocks(&b.polygon) * scale * scale;
+
+        // Cross-check real OSM POI nodes sitting inside this building polygon (shops, cafes, schools, house numbers!)
+        let mut matched_name = b.name.clone();
+        let mut matched_cat = b.building_use.clone();
+        let mut matched_num = b.addr_housenumber.clone();
+        let mut matched_street = b.addr_street.clone();
+        let mut is_poi_retail = false;
+        for poi in &osm.pois {
+            if poi.x < min_x || poi.x > max_x || poi.z < min_z || poi.z > max_z {
+                continue;
+            }
+            if !point_in_polygon(poi.x, poi.z, &b.polygon) {
+                continue;
+            }
+            if matched_name.is_none() && poi.name.is_some() {
+                matched_name = poi.name.clone();
+            }
+            if matched_cat.is_none() && poi.category.is_some() {
+                matched_cat = poi.category.clone();
+            }
+            if matched_num.is_none() && poi.addr_housenumber.is_some() {
+                matched_num = poi.addr_housenumber.clone();
+            }
+            if matched_street.is_none() && poi.addr_street.is_some() {
+                matched_street = poi.addr_street.clone();
+            }
+            if matches!(
+                poi.category.as_deref(),
+                Some("supermarket" | "convenience" | "mall" | "cafe" | "restaurant" | "pharmacy" | "bank" | "fast_food" | "clothes" | "bakery" | "electronics")
+            ) {
+                is_poi_retail = true;
+            }
+        }
+
+        let effective_btype = if b.building_type == "yes" && is_poi_retail {
+            "retail"
+        } else {
+            b.building_type.as_str()
+        };
         let floor_h_m = floor_height_for_type(
-            &b.building_type,
-            b.building_use.as_deref(),
+            effective_btype,
+            matched_cat.as_deref(),
             cfg.buildings.meters_per_level,
         );
 
@@ -1237,7 +1311,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             b.building_type.as_str(),
             "garage" | "garages" | "shed" | "silo" | "bunker"
         );
-        let is_retail = matches!(b.building_type.as_str(), "retail" | "commercial" | "mall");
+        let is_retail = is_poi_retail || matches!(b.building_type.as_str(), "retail" | "commercial" | "mall");
         let is_tall_tower = wall_h >= 20;
         let modular = cfg.buildings.modular_facades;
 
@@ -1748,5 +1822,59 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 world.set_block_id(sx, (peak_y + spire_h + 1).min(318), sz, sea_lantern_id);
             }
         }
+
+        // Place real Minecraft wall sign next to the entrance with OSM shop name, type, street & house number!
+        if let Some((dx, dz)) = door_pos {
+            let has_info = matched_name.is_some() || matched_num.is_some() || matched_street.is_some();
+            if has_info {
+                let ow = !is_in(dx - 1, dz);
+                let oe = !is_in(dx + 1, dz);
+                let on = !is_in(dx, dz - 1);
+                let os = !is_in(dx, dz + 1);
+                let (snx, snz, sfacing) = if os {
+                    (0, 1, "south")
+                } else if on {
+                    (0, -1, "north")
+                } else if oe {
+                    (1, 0, "east")
+                } else if ow {
+                    (-1, 0, "west")
+                } else {
+                    (0, 1, "south")
+                };
+                // Place sign on wall block adjacent to door
+                let lx = dx - snz;
+                let lz = dz + snx;
+                let sx_pos = lx + snx;
+                let sz_pos = lz + snz;
+                let sy_pos = start_y + 1;
+                if is_in(lx, lz) && world.in_bounds(sx_pos, sy_pos, sz_pos) && world.get_block_id(sx_pos, sy_pos, sz_pos) == 0 {
+                    let line1 = matched_name
+                        .as_deref()
+                        .map(|s| truncate_sign(s, 15))
+                        .unwrap_or_default();
+                    let line2 = matched_cat
+                        .as_deref()
+                        .map(poi_category_ru)
+                        .unwrap_or("")
+                        .to_string();
+                    let line3 = matched_street
+                        .as_deref()
+                        .map(|s| truncate_sign(s, 15))
+                        .unwrap_or_default();
+                    let line4 = matched_num
+                        .as_deref()
+                        .map(|n| truncate_sign(&format!("д. {n}"), 15))
+                        .unwrap_or_default();
+
+                    let sign_state = format!("minecraft:oak_wall_sign[facing={sfacing}]");
+                    world.set_block(sx_pos, sy_pos, sz_pos, &sign_state);
+                    if world.add_sign(sx_pos, sy_pos, sz_pos, [line1, line2, line3, line4]) {
+                        signs_placed += 1;
+                    }
+                }
+            }
+        }
     }
+    signs_placed
 }

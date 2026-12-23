@@ -178,10 +178,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               <GlassSlider
                 label="Масштаб (метров на блок)"
-                description="1.0 = реальный размер 1:1, 0.5 = двойная детализация"
+                description="1.0 = реальный размер 1:1, 0.5 = двойная детализация, до 10.0 для больших городов"
                 value={config.scale_meters_per_block}
                 min={0.5}
-                max={6.0}
+                max={10.0}
                 step={0.1}
                 decimals={1}
                 suffix="м"

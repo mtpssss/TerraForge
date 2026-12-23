@@ -43,6 +43,8 @@ struct DoneEvent<'a> {
     railways: usize,
     water_bodies: usize,
     trees_nodes: usize,
+    signs_placed: usize,
+    pois_loaded: usize,
     elapsed_ms: u128,
     used_offline_fallback: bool,
     warnings: Vec<String>,
@@ -274,8 +276,8 @@ fn run(config_path: &Path) -> Result<(), String> {
     builders::roads::build_roads(&mut world, &final_osm, &cfg);
     builders::railways::build_railways(&mut world, &final_osm, &cfg);
 
-    emit_progress("buildings", 80.0, "Extruding buildings, windows, doors, roofs & interiors...");
-    builders::buildings::build_buildings(&mut world, &final_osm, &cfg);
+    emit_progress("buildings", 80.0, "Extruding buildings, windows, doors, roofs, interiors & OSM signs...");
+    let signs_placed = builders::buildings::build_buildings(&mut world, &final_osm, &cfg);
 
     emit_progress("vegetation", 86.0, "Planting OSM trees, custom canopies, forests & flora...");
     builders::vegetation::build_vegetation(&mut world, &final_osm, &cfg);
@@ -318,6 +320,8 @@ fn run(config_path: &Path) -> Result<(), String> {
         railways: final_osm.railways.len(),
         water_bodies: final_osm.water_polys.len() + final_osm.waterways.len(),
         trees_nodes,
+        signs_placed,
+        pois_loaded: final_osm.pois.len(),
         elapsed_ms: start.elapsed().as_millis(),
         used_offline_fallback: used_fallback,
         warnings,
