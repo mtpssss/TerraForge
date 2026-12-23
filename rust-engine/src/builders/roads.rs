@@ -17,7 +17,12 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
     let white_line_id = world.intern_block("minecraft:white_concrete");
     let yellow_line_id = world.intern_block("minecraft:yellow_concrete");
     let cobble_id = world.intern_block("minecraft:cobblestone");
+    let andesite_cobble_id = world.intern_block("minecraft:andesite");
     let gravel_id = world.intern_block("minecraft:gravel");
+    let dirt_id = world.intern_block("minecraft:coarse_dirt");
+    let sand_id = world.intern_block("minecraft:sand");
+    let wood_id = world.intern_block("minecraft:oak_planks");
+    let concrete_road_id = world.intern_block("minecraft:light_gray_concrete");
     let fence_id = world.intern_block("minecraft:iron_bars");
     let pillar_id = world.intern_block("minecraft:stone_bricks");
     let air_id = 0u16;
@@ -80,14 +85,73 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                         let along = (px - ax) * ux + (pz - az) * uz;
                         let h = hash2d(x, z, cfg.seed);
 
-                        let bid = if is_path {
+                        let bid = if let Some(ref surf) = road.surface {
+                            match surf.as_str() {
+                                "cobblestone" | "sett" | "unhewn_cobblestone" => {
+                                    if h % 3 == 0 { andesite_cobble_id } else { cobble_id }
+                                }
+                                "gravel" | "fine_gravel" | "compacted" | "pebblestone" => gravel_id,
+                                "dirt" | "earth" | "ground" | "mud" | "unpaved" => dirt_id,
+                                "sand" => sand_id,
+                                "wood" | "timber" => wood_id,
+                                "concrete" | "concrete:plates" | "paving_stones" => {
+                                    if cfg.roads.crosswalks
+                                        && !is_path
+                                        && (along < 1.8 || along > seg_len - 1.8)
+                                        && (d.round() as i32) % 2 == 0
+                                    {
+                                        white_line_id
+                                    } else {
+                                        concrete_road_id
+                                    }
+                                }
+                                _ => {
+                                    // Asphalt / default paved road
+                                    let is_crosswalk = cfg.roads.crosswalks
+                                        && is_major
+                                        && (along < 2.2 || along > seg_len - 2.2)
+                                        && ((d * 1.4).round() as i32) % 2 == 0;
+                                    if is_crosswalk {
+                                        white_line_id
+                                    } else if cfg.roads.markings
+                                        && is_major
+                                        && d < 0.55
+                                        && ((along as i32).rem_euclid(6) < 3)
+                                    {
+                                        if matches!(road.highway_type.as_str(), "motorway" | "trunk")
+                                            || road.lanes.unwrap_or(0) >= 4
+                                        {
+                                            yellow_line_id
+                                        } else {
+                                            white_line_id
+                                        }
+                                    } else if cfg.roads.asphalt_weathering {
+                                        match h % 9 {
+                                            0 => asphalt_alt_id,
+                                            1 => blackstone_id,
+                                            _ => asphalt_id,
+                                        }
+                                    } else {
+                                        asphalt_id
+                                    }
+                                }
+                            }
+                        } else if is_path {
                             match road.highway_type.as_str() {
                                 "track" => gravel_id,
                                 "pedestrian" | "steps" => cobble_id,
                                 _ => sidewalk_id,
                             }
+                        } else if cfg.roads.crosswalks
+                            && is_major
+                            && (along < 2.2 || along > seg_len - 2.2)
+                            && ((d * 1.4).round() as i32) % 2 == 0
+                        {
+                            white_line_id
                         } else if cfg.roads.markings && is_major && d < 0.55 && ((along as i32).rem_euclid(6) < 3) {
-                            if matches!(road.highway_type.as_str(), "motorway" | "trunk") {
+                            if matches!(road.highway_type.as_str(), "motorway" | "trunk")
+                                || road.lanes.unwrap_or(0) >= 4
+                            {
                                 yellow_line_id
                             } else {
                                 white_line_id

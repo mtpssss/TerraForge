@@ -21,6 +21,8 @@ pub struct VoxelWorld {
     pub biomes: Vec<u8>,
     /// Chunks keyed by (cx, cz), each holding 16x16x24 sections lazily allocated
     pub sections: HashMap<(i32, i32, i32), Box<[u16; 4096]>>,
+    /// Optional exact cutout mask (width * length); when Some, writes outside are ignored
+    pub clip_mask: Option<Vec<bool>>,
     pub placed_blocks: u64,
 }
 
@@ -41,7 +43,19 @@ impl VoxelWorld {
             surface_y: vec![64; width * length],
             biomes: vec![0; width * length],
             sections: HashMap::new(),
+            clip_mask: None,
             placed_blocks: 0,
+        }
+    }
+
+    #[inline]
+    pub fn is_clipped_in(&self, x: i32, z: i32) -> bool {
+        if !self.in_bounds_xz(x, z) {
+            return false;
+        }
+        match &self.clip_mask {
+            Some(mask) => mask[z as usize * self.width + x as usize],
+            None => true,
         }
     }
 
@@ -93,7 +107,7 @@ impl VoxelWorld {
 
     #[inline]
     pub fn set_block_id(&mut self, x: i32, y: i32, z: i32, id: u16) {
-        if !self.in_bounds(x, y, z) {
+        if !self.in_bounds(x, y, z) || !self.is_clipped_in(x, z) {
             return;
         }
         let cx = x.div_euclid(16);

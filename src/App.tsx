@@ -79,6 +79,7 @@ export const App: React.FC = () => {
       ...prev,
       world_name: preset.name.split('—')[0].trim(),
       bbox: preset.bbox,
+      clip_polygon: null,
       scale_meters_per_block: preset.scale,
       elevation: preset.overrides?.elevation ?? prev.elevation,
       buildings: preset.overrides?.buildings ?? prev.buildings,
@@ -164,7 +165,10 @@ export const App: React.FC = () => {
           {activeTab === 'map' && (
             <MapView
               bbox={config.bbox}
-              onBboxChange={(bbox) => setConfig((prev) => ({ ...prev, bbox }))}
+              clipPolygon={config.clip_polygon ?? null}
+              onSelectionChange={(bbox, clip_polygon) =>
+                setConfig((prev) => ({ ...prev, bbox, clip_polygon }))
+              }
               scaleMetersPerBlock={config.scale_meters_per_block}
               worldName={config.world_name}
               onWorldNameChange={(world_name) => setConfig((prev) => ({ ...prev, world_name }))}

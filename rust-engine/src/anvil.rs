@@ -7,12 +7,23 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Parse "minecraft:oak_stairs[facing=north,half=bottom]" into (Name, Properties map)
-fn parse_block_state(s: &str) -> NbtTag {
+/// Parse "minecraft:oak_stairs[facing=north,half=bottom]" into (Name, Properties map),
+/// remapping version-sensitive block IDs for older MC versions (1.18.2 - 1.20.1).
+fn parse_block_state(s: &str, data_version: i32) -> NbtTag {
+    let remapped = if data_version < 3700 {
+        // Pre-1.20.3 uses "minecraft:grass" instead of "minecraft:short_grass"
+        if s == "minecraft:short_grass" {
+            "minecraft:grass"
+        } else {
+            s
+        }
+    } else {
+        s
+    };
     let mut comp = NbtTag::compound();
-    if let Some(bracket) = s.find('[') {
-        let name = &s[..bracket];
-        let props_str = s[bracket + 1..].trim_end_matches(']');
+    if let Some(bracket) = remapped.find('[') {
+        let name = &remapped[..bracket];
+        let props_str = remapped[bracket + 1..].trim_end_matches(']');
         comp.insert("Name".to_string(), NbtTag::String(name.to_string()));
         let mut props = NbtTag::compound();
         for pair in props_str.split(',') {
@@ -24,7 +35,7 @@ fn parse_block_state(s: &str) -> NbtTag {
             comp.insert("Properties".to_string(), NbtTag::Compound(props));
         }
     } else {
-        comp.insert("Name".to_string(), NbtTag::String(s.to_string()));
+        comp.insert("Name".to_string(), NbtTag::String(remapped.to_string()));
     }
     NbtTag::Compound(comp)
 }
@@ -83,7 +94,7 @@ fn build_chunk_nbt(world: &VoxelWorld, cx: i32, cz: i32, data_version: i32) -> N
         let mut block_states = NbtTag::compound();
         let palette_tags: Vec<NbtTag> = local_palette
             .iter()
-            .map(|&gid| parse_block_state(world.block_name(gid)))
+            .map(|&gid| parse_block_state(world.block_name(gid), data_version))
             .collect();
         block_states.insert("palette".to_string(), NbtTag::List(10, palette_tags));
 

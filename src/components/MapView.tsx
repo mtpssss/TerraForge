@@ -2,8 +2,22 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import L from 'leaflet';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Search, Crosshair, Layers, Maximize2, LocateFixed, MapPin, Loader2, X } from 'lucide-react';
-import { BoundingBox } from '../types';
+import {
+  Search,
+  Square,
+  Circle,
+  PenTool,
+  Map as MapIcon,
+  Layers,
+  Maximize2,
+  LocateFixed,
+  MapPin,
+  Loader2,
+  X,
+  Check,
+  Trash2,
+} from 'lucide-react';
+import { BoundingBox, SelectionMode } from '../types';
 import { GlassDropdown } from './GlassDropdown';
 import { RollingNumber } from './RollingNumber';
 import { estimateAreaBlocks } from '../lib/presets';
@@ -18,14 +32,79 @@ interface NominatimResult {
   name?: string;
   boundingbox?: [string, string, string, string];
   address?: Record<string, string>;
+  geojson?: {
+    type: string;
+    coordinates: unknown;
+  };
 }
 
 interface MapViewProps {
   bbox: BoundingBox;
-  onBboxChange: (bbox: BoundingBox) => void;
+  clipPolygon: [number, number][] | null;
+  onSelectionChange: (bbox: BoundingBox, clipPolygon: [number, number][] | null) => void;
   scaleMetersPerBlock: number;
   worldName: string;
   onWorldNameChange: (name: string) => void;
+}
+
+function bboxFromPolygon(poly: [number, number][]): BoundingBox {
+  let south = 90;
+  let north = -90;
+  let west = 180;
+  let east = -180;
+  for (const [lat, lon] of poly) {
+    if (lat < south) south = lat;
+    if (lat > north) north = lat;
+    if (lon < west) west = lon;
+    if (lon > east) east = lon;
+  }
+  return {
+    south: Number(south.toFixed(5)),
+    west: Number(west.toFixed(5)),
+    north: Number(north.toFixed(5)),
+    east: Number(east.toFixed(5)),
+  };
+}
+
+function makeCirclePolygon(center: L.LatLng, edge: L.LatLng, segments = 48): [number, number][] {
+  const dLat = edge.lat - center.lat;
+  const cosLat = Math.max(0.1, Math.cos((center.lat * Math.PI) / 180));
+  const dLonM = (edge.lng - center.lng) * cosLat;
+  const radiusLat = Math.hypot(dLat, dLonM);
+  const pts: [number, number][] = [];
+  for (let i = 0; i < segments; i++) {
+    const a = (i / segments) * Math.PI * 2;
+    const lat = center.lat + Math.sin(a) * radiusLat;
+    const lon = center.lng + (Math.cos(a) * radiusLat) / cosLat;
+    pts.push([Number(lat.toFixed(6)), Number(lon.toFixed(6))]);
+  }
+  return pts;
+}
+
+function extractGeoJsonOuterRing(geojson?: { type: string; coordinates: unknown }): [number, number][] | null {
+  if (!geojson || !geojson.coordinates) return null;
+  let ring: number[][] | null = null;
+  if (geojson.type === 'Polygon') {
+    const coords = geojson.coordinates as number[][][];
+    if (coords[0] && coords[0].length >= 3) ring = coords[0];
+  } else if (geojson.type === 'MultiPolygon') {
+    const polys = geojson.coordinates as number[][][][];
+    let bestLen = 0;
+    for (const poly of polys) {
+      if (poly[0] && poly[0].length > bestLen) {
+        bestLen = poly[0].length;
+        ring = poly[0];
+      }
+    }
+  }
+  if (!ring || ring.length < 3) return null;
+  // Convert GeoJSON [lon, lat] -> [lat, lon] and downsample very dense rings
+  const step = Math.max(1, Math.floor(ring.length / 180));
+  const pts: [number, number][] = [];
+  for (let i = 0; i < ring.length; i += step) {
+    pts.push([Number(ring[i][1].toFixed(6)), Number(ring[i][0].toFixed(6))]);
+  }
+  return pts.length >= 3 ? pts : null;
 }
 
 type TileLayerId = 'osm' | '2gis' | 'google-hybrid' | 'google-road' | 'satellite' | 'dark' | 'topo';
@@ -87,7 +166,8 @@ const TILE_URLS: Record<
 
 export const MapView: React.FC<MapViewProps> = ({
   bbox,
-  onBboxChange,
+  clipPolygon,
+  onSelectionChange,
   scaleMetersPerBlock,
   worldName,
   onWorldNameChange,
@@ -95,14 +175,23 @@ export const MapView: React.FC<MapViewProps> = ({
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const tileRef = useRef<L.TileLayer | null>(null);
-  const rectRef = useRef<L.Rectangle | null>(null);
-  const drawingRef = useRef<{ active: boolean; start: L.LatLng | null }>({
-    active: false,
-    start: null,
-  });
+  const shapeGroupRef = useRef<L.LayerGroup | null>(null);
+  const modeRef = useRef<SelectionMode>('rect');
+  const activeToolRef = useRef(false);
+  const dragStartRef = useRef<L.LatLng | null>(null);
+  const draftPolyRef = useRef<[number, number][]>([]);
+  const layerRef = useRef<TileLayerId>('osm');
+  const onSelectionChangeRef = useRef(onSelectionChange);
+  onSelectionChangeRef.current = onSelectionChange;
+  const onWorldNameChangeRef = useRef(onWorldNameChange);
+  onWorldNameChangeRef.current = onWorldNameChange;
 
   const [layer, setLayer] = useState<TileLayerId>('osm');
-  const [drawMode, setDrawMode] = useState(false);
+  const [selectionMode, setSelectionMode] = useState<SelectionMode>('rect');
+  const [drawActive, setDrawActive] = useState(false);
+  const [draftCount, setDraftCount] = useState(0);
+  const [zoneLoading, setZoneLoading] = useState(false);
+  const [zoneHint, setZoneHint] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [suggestions, setSuggestions] = useState<NominatimResult[]>([]);
@@ -119,6 +208,94 @@ export const MapView: React.FC<MapViewProps> = ({
 
   const est = estimateAreaBlocks(bbox, scaleMetersPerBlock);
 
+  const redrawSelection = (
+    curBbox: BoundingBox,
+    curPoly: [number, number][] | null,
+    draft: [number, number][],
+    curLayer: TileLayerId,
+  ) => {
+    const group = shapeGroupRef.current;
+    if (!group) return;
+    group.clearLayers();
+    const spec = TILE_URLS[curLayer];
+    const style: L.PathOptions = {
+      color: spec.rectColor,
+      weight: 2.2,
+      fillColor: spec.rectFill,
+      fillOpacity: 0.16,
+      dashArray: '6 4',
+    };
+
+    if (draft.length >= 2) {
+      L.polygon(draft, {
+        ...style,
+        fillOpacity: 0.12,
+        dashArray: '4 4',
+      }).addTo(group);
+      draft.forEach(([lat, lon]) => {
+        L.circleMarker([lat, lon], {
+          radius: 4.5,
+          color: spec.rectColor,
+          fillColor: '#ffffff',
+          fillOpacity: 1,
+          weight: 2,
+        }).addTo(group);
+      });
+      return;
+    }
+
+    if (curPoly && curPoly.length >= 3) {
+      L.polygon(curPoly, {
+        ...style,
+        dashArray: undefined,
+      }).addTo(group);
+      return;
+    }
+
+    const bounds = L.latLngBounds([curBbox.south, curBbox.west], [curBbox.north, curBbox.east]);
+    L.rectangle(bounds, style).addTo(group);
+  };
+
+  const fetchOsmZoneAt = async (lat: number, lon: number) => {
+    setZoneLoading(true);
+    setZoneHint('Поиск границ района / объекта...');
+    try {
+      // Try district/neighborhood zoom first, then broader/closer if no polygon returned
+      const zooms = [14, 16, 12];
+      for (const z of zooms) {
+        const resp = await fetch(
+          `https://nominatim.openstreetmap.org/reverse?format=jsonv2&polygon_geojson=1&accept-language=ru&zoom=${z}&lat=${lat}&lon=${lon}`,
+        );
+        const data: NominatimResult = await resp.json();
+        const ring = extractGeoJsonOuterRing(data.geojson);
+        if (ring && ring.length >= 3) {
+          const nb = bboxFromPolygon(ring);
+          const spanLat = Math.abs(nb.north - nb.south);
+          if (spanLat <= 0.08) {
+            onSelectionChangeRef.current(nb, ring);
+            const label = data.name || data.display_name?.split(',')[0]?.trim();
+            if (label && label.length <= 28) onWorldNameChangeRef.current(label);
+            setZoneHint(`Выбрано: ${label || 'зона'} (${ring.length} точек)`);
+            mapRef.current?.fitBounds(
+              [
+                [nb.south, nb.west],
+                [nb.north, nb.east],
+              ],
+              { padding: [60, 60] },
+            );
+            setDrawActive(false);
+            return;
+          }
+        }
+      }
+      setZoneHint('Не найден компактный полигон района — попробуйте другой участок или «Обводку».');
+    } catch {
+      setZoneHint('Ошибка запроса к OpenStreetMap Nominatim.');
+    } finally {
+      setZoneLoading(false);
+    }
+  };
+
   // Initialize Leaflet map
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
@@ -127,6 +304,7 @@ export const MapView: React.FC<MapViewProps> = ({
       center: [(bbox.south + bbox.north) * 0.5, (bbox.west + bbox.east) * 0.5],
       zoom: 15,
       zoomControl: false,
+      doubleClickZoom: true,
     });
     L.control.zoom({ position: 'bottomright' }).addTo(map);
 
@@ -136,45 +314,93 @@ export const MapView: React.FC<MapViewProps> = ({
     }).addTo(map);
     tileRef.current = tile;
 
-    const bounds = L.latLngBounds([bbox.south, bbox.west], [bbox.north, bbox.east]);
-    const rect = L.rectangle(bounds, {
-      color: TILE_URLS[layer].rectColor,
-      weight: 2.2,
-      fillColor: TILE_URLS[layer].rectFill,
-      fillOpacity: 0.14,
-      dashArray: '6 4',
-    }).addTo(map);
-    rectRef.current = rect;
+    const group = L.layerGroup().addTo(map);
+    shapeGroupRef.current = group;
+    redrawSelection(bbox, clipPolygon, [], layer);
+
+    map.on('click', (e: L.LeafletMouseEvent) => {
+      if (!activeToolRef.current) return;
+      if (modeRef.current === 'zone') {
+        fetchOsmZoneAt(e.latlng.lat, e.latlng.lng);
+        return;
+      }
+      if (modeRef.current === 'polygon') {
+        const pt: [number, number] = [Number(e.latlng.lat.toFixed(6)), Number(e.latlng.lng.toFixed(6))];
+        draftPolyRef.current = [...draftPolyRef.current, pt];
+        setDraftCount(draftPolyRef.current.length);
+        redrawSelection(bbox, null, draftPolyRef.current, layerRef.current);
+      }
+    });
+
+    map.on('dblclick', (e: L.LeafletMouseEvent) => {
+      if (activeToolRef.current && modeRef.current === 'polygon' && draftPolyRef.current.length >= 3) {
+        L.DomEvent.stopPropagation(e);
+        const poly = [...draftPolyRef.current];
+        draftPolyRef.current = [];
+        setDraftCount(0);
+        setDrawActive(false);
+        const nb = bboxFromPolygon(poly);
+        onSelectionChangeRef.current(nb, poly);
+      }
+    });
 
     map.on('mousemove', (e: L.LeafletMouseEvent) => {
       setCursorCoords({ lat: e.latlng.lat, lon: e.latlng.lng });
-      if (drawingRef.current.active && drawingRef.current.start) {
-        const b = L.latLngBounds(drawingRef.current.start, e.latlng);
-        rectRef.current?.setBounds(b);
+      if (!activeToolRef.current || !dragStartRef.current) return;
+      if (modeRef.current === 'rect') {
+        const b = L.latLngBounds(dragStartRef.current, e.latlng);
+        redrawSelection(
+          {
+            south: b.getSouth(),
+            west: b.getWest(),
+            north: b.getNorth(),
+            east: b.getEast(),
+          },
+          null,
+          [],
+          layerRef.current,
+        );
+      } else if (modeRef.current === 'circle') {
+        const circlePoly = makeCirclePolygon(dragStartRef.current, e.latlng);
+        redrawSelection(bboxFromPolygon(circlePoly), circlePoly, [], layerRef.current);
       }
     });
 
     map.on('mousedown', (e: L.LeafletMouseEvent) => {
-      if (!drawingRef.current.active) return;
-      drawingRef.current.start = e.latlng;
-      map.dragging.disable();
+      if (!activeToolRef.current) return;
+      if (modeRef.current === 'rect' || modeRef.current === 'circle') {
+        dragStartRef.current = e.latlng;
+        map.dragging.disable();
+      }
     });
 
     map.on('mouseup', (e: L.LeafletMouseEvent) => {
-      if (!drawingRef.current.active || !drawingRef.current.start) return;
-      const start = drawingRef.current.start;
-      const b = L.latLngBounds(start, e.latlng);
-      drawingRef.current.start = null;
-      drawingRef.current.active = false;
-      setDrawMode(false);
+      if (!activeToolRef.current || !dragStartRef.current) return;
+      const start = dragStartRef.current;
+      dragStartRef.current = null;
       map.dragging.enable();
-      if (Math.abs(b.getNorth() - b.getSouth()) > 0.0004 && Math.abs(b.getEast() - b.getWest()) > 0.0004) {
-        onBboxChange({
-          south: Number(b.getSouth().toFixed(5)),
-          west: Number(b.getWest().toFixed(5)),
-          north: Number(b.getNorth().toFixed(5)),
-          east: Number(b.getEast().toFixed(5)),
-        });
+
+      if (modeRef.current === 'rect') {
+        const b = L.latLngBounds(start, e.latlng);
+        setDrawActive(false);
+        if (Math.abs(b.getNorth() - b.getSouth()) > 0.00035 && Math.abs(b.getEast() - b.getWest()) > 0.00035) {
+          onSelectionChangeRef.current(
+            {
+              south: Number(b.getSouth().toFixed(5)),
+              west: Number(b.getWest().toFixed(5)),
+              north: Number(b.getNorth().toFixed(5)),
+              east: Number(b.getEast().toFixed(5)),
+            },
+            null,
+          );
+        }
+      } else if (modeRef.current === 'circle') {
+        const poly = makeCirclePolygon(start, e.latlng);
+        const nb = bboxFromPolygon(poly);
+        setDrawActive(false);
+        if (Math.abs(nb.north - nb.south) > 0.0004) {
+          onSelectionChangeRef.current(nb, poly);
+        }
       }
     });
 
@@ -185,14 +411,11 @@ export const MapView: React.FC<MapViewProps> = ({
     };
   }, []);
 
-  // Sync rectangle when bbox changes externally (e.g. preset selected)
+  // Sync shape when bbox / clipPolygon / layer changes externally
   useEffect(() => {
-    const map = mapRef.current;
-    const rect = rectRef.current;
-    if (!map || !rect) return;
-    const b = L.latLngBounds([bbox.south, bbox.west], [bbox.north, bbox.east]);
-    rect.setBounds(b);
-  }, [bbox]);
+    layerRef.current = layer;
+    redrawSelection(bbox, clipPolygon, draftPolyRef.current, layer);
+  }, [bbox, clipPolygon, layer]);
 
   // Switch tile layer + adaptive selection border contrast
   useEffect(() => {
@@ -204,18 +427,27 @@ export const MapView: React.FC<MapViewProps> = ({
       attribution: spec.attribution,
       maxZoom: spec.maxZoom,
     }).addTo(map);
-    rectRef.current?.setStyle({
-      color: spec.rectColor,
-      fillColor: spec.rectFill,
-    });
   }, [layer]);
 
   useEffect(() => {
-    drawingRef.current.active = drawMode;
-    if (mapContainerRef.current) {
-      mapContainerRef.current.style.cursor = drawMode ? 'crosshair' : '';
+    modeRef.current = selectionMode;
+    activeToolRef.current = drawActive;
+    const map = mapRef.current;
+    if (map) {
+      if (drawActive && selectionMode === 'polygon') {
+        map.doubleClickZoom.disable();
+      } else {
+        map.doubleClickZoom.enable();
+      }
     }
-  }, [drawMode]);
+    if (mapContainerRef.current) {
+      mapContainerRef.current.style.cursor = drawActive
+        ? selectionMode === 'zone'
+          ? 'pointer'
+          : 'crosshair'
+        : '';
+    }
+  }, [selectionMode, drawActive]);
 
   // Live debounced autocomplete suggestions (Nominatim, RU locale)
   useEffect(() => {
@@ -338,7 +570,7 @@ export const MapView: React.FC<MapViewProps> = ({
       };
     }
 
-    onBboxChange(next);
+    onSelectionChange(next, null);
     if (primary.length <= 28) {
       onWorldNameChange(primary);
     }
@@ -405,12 +637,51 @@ export const MapView: React.FC<MapViewProps> = ({
     const c = map.getCenter();
     const hLat = Math.abs(bbox.north - bbox.south) * 0.5;
     const hLon = Math.abs(bbox.east - bbox.west) * 0.5;
-    onBboxChange({
-      south: Number((c.lat - hLat).toFixed(5)),
-      west: Number((c.lng - hLon).toFixed(5)),
-      north: Number((c.lat + hLat).toFixed(5)),
-      east: Number((c.lng + hLon).toFixed(5)),
-    });
+    onSelectionChange(
+      {
+        south: Number((c.lat - hLat).toFixed(5)),
+        west: Number((c.lng - hLon).toFixed(5)),
+        north: Number((c.lat + hLat).toFixed(5)),
+        east: Number((c.lng + hLon).toFixed(5)),
+      },
+      null,
+    );
+  };
+
+  const activateMode = (m: SelectionMode) => {
+    setSelectionMode(m);
+    setZoneHint(
+      m === 'zone'
+        ? 'Кликните на район, парк, остров или квартал на карте'
+        : m === 'polygon'
+        ? 'Ставьте точки по контуру (двойной клик — готово)'
+        : m === 'circle'
+        ? 'Зажмите центр и протяните радиус'
+        : null,
+    );
+    if (m !== 'polygon') {
+      draftPolyRef.current = [];
+      setDraftCount(0);
+    }
+    setDrawActive(true);
+  };
+
+  const finishPolygon = () => {
+    if (draftPolyRef.current.length < 3) return;
+    const poly = [...draftPolyRef.current];
+    draftPolyRef.current = [];
+    setDraftCount(0);
+    setDrawActive(false);
+    setZoneHint(`Контур сохранён (${poly.length} точек)`);
+    onSelectionChange(bboxFromPolygon(poly), poly);
+  };
+
+  const clearPolygon = () => {
+    draftPolyRef.current = [];
+    setDraftCount(0);
+    setDrawActive(false);
+    setZoneHint(null);
+    onSelectionChange(bbox, null);
   };
 
   return (
@@ -554,13 +825,21 @@ export const MapView: React.FC<MapViewProps> = ({
 
         <button
           type="button"
-          onClick={() => setDrawMode((d) => !d)}
+          onClick={() => (drawActive ? setDrawActive(false) : activateMode(selectionMode))}
           className={`h-10 px-3.5 rounded-xl flex items-center gap-2 text-[13px] font-medium transition-all active:scale-[0.98] ${
-            drawMode ? 'btn-primary' : 'glass text-ink-primary hover:border-[var(--glass-border-hover)]'
+            drawActive ? 'btn-primary' : 'glass text-ink-primary hover:border-[var(--glass-border-hover)]'
           }`}
         >
-          <Crosshair size={15} />
-          <span>{drawMode ? 'Тяните рамку...' : 'Выделить зону'}</span>
+          {selectionMode === 'circle' ? (
+            <Circle size={14} />
+          ) : selectionMode === 'polygon' ? (
+            <PenTool size={14} />
+          ) : selectionMode === 'zone' ? (
+            <MapIcon size={14} />
+          ) : (
+            <Square size={14} />
+          )}
+          <span>{drawActive ? 'Активно (Esc)' : 'Выделить'}</span>
         </button>
 
         <button
@@ -586,10 +865,70 @@ export const MapView: React.FC<MapViewProps> = ({
       <div className="relative flex-1 min-h-0 rounded-2xl overflow-hidden border border-[var(--color-border-primary)] shadow-[var(--shadow-glass)]">
         <div ref={mapContainerRef} className="h-full w-full" />
 
+        {/* Floating selection mode switcher (Rectangle / Circle / Freehand / OSM District) */}
+        <div className="absolute top-3 right-3 z-[400] flex flex-col items-end gap-2">
+          <div className="glass-strong rounded-xl p-1 flex items-center gap-1">
+            {(
+              [
+                { id: 'rect', label: 'Рамка', icon: Square },
+                { id: 'circle', label: 'Круг', icon: Circle },
+                { id: 'polygon', label: 'Обводка', icon: PenTool },
+                { id: 'zone', label: 'Район', icon: MapIcon },
+              ] as { id: SelectionMode; label: string; icon: React.ElementType }[]
+            ).map((m) => {
+              const Icon = m.icon;
+              const isSelected = selectionMode === m.id && (drawActive || (m.id === 'zone' && clipPolygon));
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => activateMode(m.id)}
+                  className={`h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-[11px] font-medium transition-colors ${
+                    isSelected
+                      ? 'bg-accent text-ink-inverse shadow-sm'
+                      : 'text-ink-secondary hover:text-ink-primary hover:bg-tertiary/60'
+                  }`}
+                >
+                  <Icon size={12} />
+                  <span>{m.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {(draftCount > 0 || clipPolygon || zoneHint || zoneLoading) && (
+            <div className="glass-strong rounded-xl px-3 py-1.5 flex items-center gap-2 text-[11px] text-ink-primary">
+              {zoneLoading && <Loader2 size={12} className="animate-spin text-ink-muted" />}
+              {zoneHint && <span className="max-w-[260px] truncate">{zoneHint}</span>}
+              {draftCount > 0 && (
+                <button
+                  type="button"
+                  onClick={finishPolygon}
+                  disabled={draftCount < 3}
+                  className="btn-primary h-6 px-2 rounded-md text-[10px] font-medium flex items-center gap-1 disabled:opacity-40"
+                >
+                  <Check size={11} /> Готово ({draftCount})
+                </button>
+              )}
+              {(clipPolygon || draftCount > 0) && (
+                <button
+                  type="button"
+                  onClick={clearPolygon}
+                  title="Сбросить форму к обычной рамке"
+                  className="h-6 w-6 rounded-md flex items-center justify-center text-ink-muted hover:text-rose-500 hover:bg-tertiary/70 transition-colors"
+                >
+                  <Trash2 size={12} />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* Floating telemetry overlay */}
         <div className="absolute top-3 left-3 z-[400] glass-strong rounded-xl px-3.5 py-2.5 space-y-1.5 pointer-events-none">
           <div className="flex items-center gap-2 text-[10px] font-mono uppercase tracking-wider text-ink-muted">
-            <Layers size={11} /> Выбранная область
+            <Layers size={11} />{' '}
+            {clipPolygon ? `Вырез по фигуре (${clipPolygon.length} т.)` : 'Выбранная область'}
           </div>
           <div className="flex items-center gap-4">
             <div>

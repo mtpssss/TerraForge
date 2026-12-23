@@ -222,6 +222,35 @@ fn run(config_path: &Path) -> Result<(), String> {
     // Build Minecraft VoxelWorld
     let mut world = VoxelWorld::new(geo.width, geo.length);
 
+    // Optional exact cutout polygon mask (district / circle / freehand lasso)
+    if let Some(ref poly_latlon) = cfg.clip_polygon {
+        if poly_latlon.len() >= 3 {
+            let poly_xz: Vec<(f64, f64)> = poly_latlon
+                .iter()
+                .map(|&[lat, lon]| geo.latlon_to_xz(lat, lon))
+                .collect();
+            let mut mask = vec![false; geo.width * geo.length];
+            let mut kept = 0usize;
+            for z in 0..geo.length {
+                for x in 0..geo.width {
+                    let inside = builders::point_in_polygon(x as f64 + 0.5, z as f64 + 0.5, &poly_xz);
+                    if inside {
+                        mask[z * geo.width + x] = true;
+                        kept += 1;
+                    }
+                }
+            }
+            if kept > 0 {
+                emit_progress(
+                    "init",
+                    60.0,
+                    &format!("Applied exact shape cutout mask ({kept} active columns)."),
+                );
+                world.clip_mask = Some(mask);
+            }
+        }
+    }
+
     emit_progress("terrain", 62.0, "Sculpting terrain, geological strata, slopes & landuse...");
     builders::terrain::build_terrain(&mut world, &final_elev, sat_grid.as_deref(), &final_osm, &cfg);
 

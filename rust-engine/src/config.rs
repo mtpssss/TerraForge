@@ -13,7 +13,9 @@ pub struct GenerationConfig {
     pub world_name: String,
     pub output_dir: String,
     pub bbox: BoundingBox,
-    pub mc_version: String,        // "1.20.4", "1.21.1", "1.21.4"
+    #[serde(default)]
+    pub clip_polygon: Option<Vec<[f64; 2]>>, // optional [[lat, lon], ...] exact cutout shape
+    pub mc_version: String,        // "1.18.2" .. "1.21.5"
     pub scale_meters_per_block: f64, // e.g., 1.0 = 1:1 true scale, 2.0 = 1:2, 0.5 = 2x detail
     pub offline_mode: bool,
     pub seed: u64,
@@ -150,12 +152,18 @@ pub struct ExportSettings {
 impl GenerationConfig {
     pub fn data_version(&self) -> i32 {
         match self.mc_version.as_str() {
+            "1.18.2" => 2975,
+            "1.19.2" => 3120,
+            "1.19.4" => 3337,
+            "1.20.1" => 3465,
             "1.20.4" => 3700,
             "1.20.6" => 3839,
+            "1.21" => 3953,
             "1.21.1" => 3955,
             "1.21.3" => 4082,
             "1.21.4" => 4189,
-            _ => 3955,
+            "1.21.5" => 4325,
+            _ => 4189,
         }
     }
 }

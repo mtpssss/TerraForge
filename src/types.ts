@@ -5,11 +5,27 @@ export interface BoundingBox {
   east: number;
 }
 
+export type McVersion =
+  | '1.18.2'
+  | '1.19.2'
+  | '1.19.4'
+  | '1.20.1'
+  | '1.20.4'
+  | '1.20.6'
+  | '1.21'
+  | '1.21.1'
+  | '1.21.3'
+  | '1.21.4'
+  | '1.21.5';
+
+export type SelectionMode = 'rect' | 'circle' | 'polygon' | 'zone';
+
 export interface GenerationConfig {
   world_name: string;
   output_dir: string;
   bbox: BoundingBox;
-  mc_version: '1.20.4' | '1.20.6' | '1.21.1' | '1.21.3' | '1.21.4';
+  clip_polygon?: [number, number][] | null;
+  mc_version: McVersion;
   scale_meters_per_block: number;
   offline_mode: boolean;
   seed: number;

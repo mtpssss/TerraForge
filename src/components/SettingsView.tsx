@@ -712,11 +712,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     value={config.mc_version}
                     onChange={(v) => update('mc_version', v)}
                     options={[
+                      { value: '1.21.5', label: '1.21.5', sub: 'DataVersion 4325 · latest' },
                       { value: '1.21.4', label: '1.21.4', sub: 'DataVersion 4189' },
                       { value: '1.21.3', label: '1.21.3', sub: 'DataVersion 4082' },
                       { value: '1.21.1', label: '1.21.1', sub: 'DataVersion 3955' },
+                      { value: '1.21', label: '1.21', sub: 'DataVersion 3953' },
                       { value: '1.20.6', label: '1.20.6', sub: 'DataVersion 3839' },
                       { value: '1.20.4', label: '1.20.4', sub: 'DataVersion 3700' },
+                      { value: '1.20.1', label: '1.20.1', sub: 'DataVersion 3465 · mods' },
+                      { value: '1.19.4', label: '1.19.4', sub: 'DataVersion 3337' },
+                      { value: '1.19.2', label: '1.19.2', sub: 'DataVersion 3120 · mods' },
+                      { value: '1.18.2', label: '1.18.2', sub: 'DataVersion 2975 · mods' },
                     ]}
                     className="w-full"
                   />
