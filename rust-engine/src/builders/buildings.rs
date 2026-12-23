@@ -1031,6 +1031,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
 
     // Functional interior furniture block IDs
     let table_id = world.intern_block("minecraft:oak_fence");
+    let table_top_id = world.intern_block("minecraft:white_carpet");
     let carpet_id = world.intern_block("minecraft:light_gray_carpet");
     let bookshelf_id = world.intern_block("minecraft:bookshelf");
     let crafting_id = world.intern_block("minecraft:crafting_table");
@@ -1038,6 +1039,8 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
     let barrel_id = world.intern_block("minecraft:barrel");
     let stair_id = world.intern_block("minecraft:oak_stairs[facing=south]");
     let stoop_slab_id = world.intern_block("minecraft:smooth_stone_slab");
+    let planter_moss_id = world.intern_block("minecraft:moss_block");
+    let planter_flower_id = world.intern_block("minecraft:poppy");
 
     // Pass 2: Assemble every building from modular architectural parts!
     for b in &osm.buildings {
@@ -1328,6 +1331,32 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             }
         }
 
+        // Grand double-wide entrance on large buildings (area >= 260 m²)
+        let is_grand_entrance = area_m2 >= 260.0;
+        let second_door_pos: Option<(i32, i32)> = if is_grand_entrance {
+            door_pos.and_then(|(dx, dz)| {
+                let ow = !is_in(dx - 1, dz);
+                let oe = !is_in(dx + 1, dz);
+                let on = !is_in(dx, dz - 1);
+                let os = !is_in(dx, dz + 1);
+                let (cand_x, cand_z) = if on || os { (dx + 1, dz) } else { (dx, dz + 1) };
+                if is_in(cand_x, cand_z)
+                    && ((!is_in(cand_x - 1, cand_z) as u8)
+                        + (!is_in(cand_x + 1, cand_z) as u8)
+                        + (!is_in(cand_x, cand_z - 1) as u8)
+                        + (!is_in(cand_x, cand_z + 1) as u8)
+                        == 1)
+                    && !(ow && oe)
+                {
+                    Some((cand_x, cand_z))
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+
         // Assemble each column from modular facade/roof/interior/detail pieces
         for &(x, z) in &footprint {
             let out_w = !is_in(x - 1, z);
@@ -1367,7 +1396,8 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 // Intermediate bay divider pilaster on wide facades (gives big buildings rich vertical rhythm!)
                 let is_bay_rib = modular && !is_corner && !is_windowless && (coord_along.rem_euclid(win_step * 2) == 0);
                 let is_win_col = !is_corner && !is_bay_rib && (coord_along.rem_euclid(win_step) == 1);
-                let is_door_col = door_pos == Some((x, z));
+                let is_door_col = door_pos == Some((x, z)) || second_door_pos == Some((x, z));
+                let door_hinge = if second_door_pos == Some((x, z)) { "right" } else { "left" };
 
                 for y in start_y..=top_y {
                     let rel_y = y - start_y;
@@ -1375,19 +1405,24 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     let in_floor_y = rel_y % level_h;
                     let is_floor_band = in_floor_y == 0;
 
-                    // Entrance door + canopy + flanking lantern + walkable entrance stoop/steps!
+                    // Entrance door (single or grand double-door!) + canopy + flanking lantern + walkable stoop!
                     if is_door_col && (rel_y == 0 || rel_y == 1) {
                         let half = if rel_y == 0 { "lower" } else { "upper" };
-                        let door_str = format!("{}[facing={facing},half={half}]", kit.door_wood);
+                        let door_str = format!(
+                            "{}[facing={facing},half={half},hinge={door_hinge}]",
+                            kit.door_wood
+                        );
                         world.set_block(x, y, z, &door_str);
                         if rel_y == 0 {
-                            // Ensure solid walkable step/landing right outside the door down to terrain
                             let ox = x + nx;
                             let oz = z + nz;
                             let out_sy = world.get_surface_y(ox, oz);
                             for sy_fill in out_sy.min(start_y - 1)..start_y {
                                 world.set_block_id(ox, sy_fill, oz, plinth_id);
                             }
+                            // Ensure crystal-clear headroom right in front of the door
+                            world.set_block_id(ox, start_y, oz, air_id);
+                            world.set_block_id(ox, start_y + 1, oz, air_id);
                             if out_sy + 1 < start_y {
                                 set_if_air(world, ox + nx, start_y - 2, oz + nz, stoop_slab_id);
                             }
@@ -1396,7 +1431,11 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                             set_if_air(world, x + nx, start_y + 2, z + nz, awning_id);
                             set_if_air(world, x + nx - nz, start_y + 2, z + nz + nx, awning_id);
                             set_if_air(world, x + nx + nz, start_y + 2, z + nz - nx, awning_id);
-                            set_if_air(world, x + nx - nz, start_y + 3, z + nz + nx, lantern_id);
+                            if door_pos == Some((x, z)) {
+                                set_if_air(world, x + nx - nz, start_y + 3, z + nz + nx, lantern_id);
+                            } else {
+                                set_if_air(world, x + nx + nz, start_y + 3, z + nz - nx, lantern_id);
+                            }
                         }
                         continue;
                     }
@@ -1476,9 +1515,14 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                             z,
                             if floor_idx == 0 || is_tall_tower { win_tall_id } else { win_id },
                         );
-                        // Exterior projecting window sill (only on safe air)
+                        // Exterior projecting window sill + cozy flower box on rural/historic ground windows!
                         if cfg.buildings.awnings_balconies && kit.has_sills && in_floor_y == 1 && !is_door_col {
-                            set_if_air(world, x + nx, y - 1, z + nz, sill_slab_id);
+                            if floor_idx == 0 && (kit.timber_frame || b.id % 2 == 0) && hash2d(x, z, b.id) % 3 == 0 {
+                                set_if_air(world, x + nx, y - 1, z + nz, planter_moss_id);
+                                set_if_air(world, x + nx, y, z + nz, planter_flower_id);
+                            } else {
+                                set_if_air(world, x + nx, y - 1, z + nz, sill_slab_id);
+                            }
                         }
                     } else {
                         world.set_block_id(x, y, z, wall_id);
@@ -1511,8 +1555,9 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 let is_interior_doorway = (is_part_x && (rz % room_span == 3)) || (is_part_z && (rx % room_span == 3));
                 let is_partition = (is_part_x || is_part_z) && !is_interior_doorway;
 
-                // Dedicated interior staircase position connecting every floor vertically
+                // Dedicated interior staircase with guaranteed clear entry & landing!
                 let is_stair_col = wall_h >= level_h * 2 && fw >= 7 && fl >= 7 && rx == 2 && rz >= 2 && rz < 2 + level_h;
+                let is_stair_clear = wall_h >= level_h * 2 && fw >= 7 && fl >= 7 && rx == 2 && (rz == 1 || rz == 2 + level_h);
                 let stair_step = rz - 2;
 
                 // Room-local coordinates for functional furniture placement
@@ -1526,7 +1571,6 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     let in_floor_y = rel_y % level_h;
 
                     if rel_y == 0 || in_floor_y == 0 {
-                        // Leave vertical stairwell opening above stairs so players can walk UP!
                         if is_stair_col && floor_idx > 0 && stair_step >= 1 {
                             world.set_block_id(x, y, z, air_id);
                         } else {
@@ -1534,18 +1578,15 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         }
                     } else if is_stair_col && in_floor_y == stair_step + 1 && floor_idx * level_h + level_h < top_y - start_y {
                         world.set_block_id(x, y, z, stair_id);
-                    } else if is_partition && !is_stair_col {
-                        // Clean interior room wall dividing spaces
+                    } else if is_partition && !is_stair_col && !is_stair_clear {
                         world.set_block_id(x, y, z, wall_accent_id);
                     } else if cfg.buildings.interior_lighting
                         && in_floor_y == level_h - 1
                         && rlx == 3
                         && rlz == 3
                     {
-                        // Flush ceiling lamp centered in every room (never blocks 3-block headroom!)
                         world.set_block_id(x, y, z, light_id);
-                    } else if in_floor_y == 1 && !is_partition && !is_stair_col && !is_interior_doorway {
-                        // Functional room furniture per floor
+                    } else if in_floor_y == 1 && !is_partition && !is_stair_col && !is_stair_clear && !is_interior_doorway {
                         if rlx == 1 && rlz == 1 {
                             let furn = match (room_id + floor_idx).rem_euclid(4) {
                                 0 => bookshelf_id,
@@ -1555,12 +1596,19 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                             };
                             world.set_block_id(x, y, z, furn);
                         } else if rlx == 2 && rlz == 2 {
+                            // Proper table: oak fence post + white carpet top on in_floor_y == 2!
                             world.set_block_id(x, y, z, table_id);
                         } else if rlx == 2 && rlz == 3 && !is_retail {
                             world.set_block_id(x, y, z, carpet_id);
+                        } else if rlx == 4 && rlz == 1 && !is_retail && floor_idx > 0 && (room_id % 2 == 0) {
+                            world.set_block(x, y, z, "minecraft:white_bed[facing=north,part=head]");
+                        } else if rlx == 4 && rlz == 2 && !is_retail && floor_idx > 0 && (room_id % 2 == 0) {
+                            world.set_block(x, y, z, "minecraft:white_bed[facing=north,part=foot]");
                         } else {
                             world.set_block_id(x, y, z, air_id);
                         }
+                    } else if in_floor_y == 2 && rlx == 2 && rlz == 2 && !is_partition && !is_stair_col && !is_stair_clear && !is_interior_doorway {
+                        world.set_block_id(x, y, z, table_top_id);
                     } else {
                         world.set_block_id(x, y, z, air_id);
                     }
@@ -1597,6 +1645,10 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                                 world.set_block_id(x, top_ry - 1, z, roof_id);
                             }
                         }
+                        // Crisp 1-block overhanging eaves along perimeter (placed safely into air!)
+                        if is_edge && extra <= 1 && !is_corner {
+                            set_if_air(world, x + nx, roof_y, z + nz, roof_trim_id);
+                        }
                     }
                     "hipped" | "pyramidal" => {
                         let d = dx.max(dz);
@@ -1614,6 +1666,10 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                                 z,
                                 if ry == top_ry && extra >= rh - 1 { roof_trim_id } else { roof_id },
                             );
+                        }
+                        // Crisp 1-block overhanging eaves along hipped roof perimeter!
+                        if is_edge && extra <= 1 {
+                            set_if_air(world, x + nx, roof_y, z + nz, roof_trim_id);
                         }
                     }
                     "dome" => {
