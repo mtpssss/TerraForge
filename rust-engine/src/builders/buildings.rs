@@ -144,34 +144,77 @@ fn color_scheme_palettes(scheme: &str) -> Option<(&'static [&'static str], &'sta
     }
 }
 
-fn select_kit(preset: &str, b: &OsmBuilding, area_m2: f64) -> ArchitecturalKit {
+fn select_kit(
+    preset: &str,
+    b: &OsmBuilding,
+    area_m2: f64,
+    height_m: f64,
+    mid_lat: f64,
+    mid_lon: f64,
+) -> ArchitecturalKit {
     let resolved = if preset == "auto_osm" || preset.is_empty() {
         let key = b.building_type.as_str();
         let mat = b.material.as_deref().unwrap_or("");
-        if mat == "glass" || matches!(key, "office" | "hotel") && area_m2 > 500.0 {
-            "modern_glass"
-        } else if mat == "brick" || matches!(key, "industrial" | "warehouse" | "factory") {
-            "brick_loft"
-        } else if matches!(key, "church" | "cathedral" | "chapel" | "civic" | "public" | "townhall" | "university") {
-            "ru_city_classic"
-        } else if matches!(key, "house" | "detached" | "cabin" | "hut" | "bungalow" | "villa") {
-            match b.id % 3 {
-                0 => "eu_village_alpine",
-                1 => "ru_village",
-                _ => "us_suburb",
+        let is_rural = matches!(
+            key,
+            "house" | "detached" | "semidetached_house" | "cabin" | "hut" | "bungalow" | "villa" | "farm" | "barn"
+        ) || (key == "yes" && area_m2 < 145.0 && height_m < 9.5);
+        let is_tall = height_m >= 24.0 || (area_m2 > 600.0 && matches!(key, "office" | "hotel" | "commercial"));
+
+        // Determine regional architectural zone automatically from real-world coordinates!
+        let region = if mid_lon >= 122.0 && mid_lon <= 148.0 && mid_lat >= 24.0 && mid_lat <= 46.0 {
+            "jp"
+        } else if mid_lon >= 28.0 && mid_lon <= 62.0 && mid_lat >= 12.0 && mid_lat <= 38.0 {
+            "me"
+        } else if mid_lon >= -170.0 && mid_lon <= -50.0 && mid_lat >= 18.0 && mid_lat <= 72.0 {
+            "us"
+        } else if mid_lon >= -10.0 && mid_lon <= 27.0 && mid_lat >= 34.0 && mid_lat <= 45.0 {
+            "med"
+        } else if mid_lon >= -12.0 && mid_lon <= 27.0 && mid_lat >= 45.0 && mid_lat <= 70.0 {
+            "eu"
+        } else if mid_lon >= 27.0 && mid_lon <= 175.0 && mid_lat >= 42.0 && mid_lat <= 72.0 {
+            "ru"
+        } else {
+            "eu"
+        };
+
+        if mat == "glass" || is_tall {
+            match region {
+                "jp" => "jp_city_modern",
+                "us" => "us_city_downtown",
+                _ => "modern_glass",
             }
-        } else if matches!(key, "apartments" | "residential" | "dormitory") {
-            match b.id % 4 {
-                0 => "ru_city_classic",
-                1 => "ru_city_panel",
-                2 => "eu_city_haussmann",
-                _ => "brick_loft",
+        } else if mat == "brick" || matches!(key, "industrial" | "warehouse" | "factory" | "hangar") {
+            "brick_loft"
+        } else if matches!(key, "church" | "cathedral" | "chapel" | "mosque") {
+            if region == "me" || key == "mosque" {
+                "me_desert_city"
+            } else {
+                "ru_city_classic"
+            }
+        } else if matches!(key, "civic" | "public" | "townhall" | "university" | "hospital") {
+            match region {
+                "ru" => "ru_city_classic",
+                "me" => "me_desert_city",
+                _ => "eu_city_haussmann",
+            }
+        } else if is_rural {
+            match region {
+                "ru" => "ru_village",
+                "jp" => "jp_village",
+                "us" => "us_suburb",
+                "med" => "eu_mediterranean",
+                "me" => "me_desert_city",
+                _ => "eu_village_alpine",
             }
         } else {
-            match b.id % 3 {
-                0 => "eu_city_haussmann",
-                1 => "ru_city_classic",
-                _ => "brick_loft",
+            match region {
+                "ru" => if area_m2 > 420.0 || height_m >= 16.0 { "ru_city_panel" } else { "ru_city_classic" },
+                "jp" => "jp_city_modern",
+                "us" => if area_m2 > 320.0 { "us_city_downtown" } else { "brick_loft" },
+                "med" => "eu_mediterranean",
+                "me" => "me_desert_city",
+                _ => if b.id % 3 == 0 { "nordic_panel" } else { "eu_city_haussmann" },
             }
         }
     } else {
@@ -970,6 +1013,31 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
 
     let neighbor_radius_sq = (85.0 / scale).powi(2);
     let custom_preset_forced = cfg.buildings.preset != "auto_osm" && !cfg.buildings.preset.is_empty();
+    let mid_lat = (cfg.bbox.south + cfg.bbox.north) * 0.5;
+    let mid_lon = (cfg.bbox.west + cfg.bbox.east) * 0.5;
+
+    // Pre-collect road sample points for smart street-facing door placement!
+    let mut road_pts: Vec<(f64, f64)> = Vec::new();
+    for r in &osm.roads {
+        for &(rx, rz) in &r.points {
+            road_pts.push((rx, rz));
+        }
+        for i in 0..r.points.len().saturating_sub(1) {
+            let (ax, az) = r.points[i];
+            let (bx, bz) = r.points[i + 1];
+            road_pts.push(((ax + bx) * 0.5, (az + bz) * 0.5));
+        }
+    }
+
+    // Functional interior furniture block IDs
+    let table_id = world.intern_block("minecraft:oak_fence");
+    let carpet_id = world.intern_block("minecraft:light_gray_carpet");
+    let bookshelf_id = world.intern_block("minecraft:bookshelf");
+    let crafting_id = world.intern_block("minecraft:crafting_table");
+    let furnace_id = world.intern_block("minecraft:furnace");
+    let barrel_id = world.intern_block("minecraft:barrel");
+    let stair_id = world.intern_block("minecraft:oak_stairs[facing=south]");
+    let stoop_slab_id = world.intern_block("minecraft:smooth_stone_slab");
 
     // Pass 2: Assemble every building from modular architectural parts!
     for b in &osm.buildings {
@@ -1007,7 +1075,43 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         let base_y = elevs[elevs.len() / 2];
 
         let area_m2 = polygon_area_blocks(&b.polygon) * scale * scale;
-        let kit = select_kit(&cfg.buildings.preset, b, area_m2);
+        let floor_h_m = floor_height_for_type(
+            &b.building_type,
+            b.building_use.as_deref(),
+            cfg.buildings.meters_per_level,
+        );
+
+        // Smart multi-signal height resolution (computed BEFORE kit selection so auto_osm knows building scale!)
+        let height_m = if b.height_m > 0.5 {
+            b.height_m
+        } else if b.levels > 0 {
+            b.levels as f64 * floor_h_m + b.roof_levels as f64 * 2.6
+        } else {
+            let type_est =
+                infer_levels_from_type_and_area(b, area_m2, cfg.buildings.default_levels) * floor_h_m;
+            if b.building_type == "yes" && !known_heights.is_empty() {
+                let (bcx, bcz) = polygon_center(&b.polygon);
+                let mut w_sum = 0.0;
+                let mut h_sum = 0.0;
+                for &(kx, kz, kh) in &known_heights {
+                    let d2 = (kx - bcx).powi(2) + (kz - bcz).powi(2);
+                    if d2 <= neighbor_radius_sq {
+                        let w = 1.0 / (d2 + 12.0);
+                        w_sum += w;
+                        h_sum += kh * w;
+                    }
+                }
+                if w_sum > 0.0 {
+                    type_est * 0.35 + (h_sum / w_sum) * 0.65
+                } else {
+                    type_est
+                }
+            } else {
+                type_est
+            }
+        };
+
+        let kit = select_kit(&cfg.buildings.preset, b, area_m2, height_m, mid_lat, mid_lon);
 
         // Intern all modular block parts for this building's architectural kit
         let plinth_id = if cfg.palette.override_osm_materials && cfg.palette.plinth_block != "auto" {
@@ -1104,45 +1208,17 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             world.intern_block(kit.window_tall)
         };
 
-        // Smart multi-signal height resolution
-        let floor_h_m = floor_height_for_type(
-            &b.building_type,
-            b.building_use.as_deref(),
-            cfg.buildings.meters_per_level,
-        );
-        let height_m = if b.height_m > 0.5 {
-            b.height_m
-        } else if b.levels > 0 {
-            b.levels as f64 * floor_h_m + b.roof_levels as f64 * 2.6
+        // Guarantee comfortable 3-block clear ceiling height (1 floor block + 3 air blocks = level_h 4)
+        let raw_level_h = (floor_h_m / scale).round().clamp(3.0, 7.0) as i32;
+        let level_h = if cfg.buildings.interiors {
+            raw_level_h.max(4)
         } else {
-            let type_est =
-                infer_levels_from_type_and_area(b, area_m2, cfg.buildings.default_levels) * floor_h_m;
-            if b.building_type == "yes" && !known_heights.is_empty() {
-                let (bcx, bcz) = polygon_center(&b.polygon);
-                let mut w_sum = 0.0;
-                let mut h_sum = 0.0;
-                for &(kx, kz, kh) in &known_heights {
-                    let d2 = (kx - bcx).powi(2) + (kz - bcz).powi(2);
-                    if d2 <= neighbor_radius_sq {
-                        let w = 1.0 / (d2 + 12.0);
-                        w_sum += w;
-                        h_sum += kh * w;
-                    }
-                }
-                if w_sum > 0.0 {
-                    type_est * 0.35 + (h_sum / w_sum) * 0.65
-                } else {
-                    type_est
-                }
-            } else {
-                type_est
-            }
+            raw_level_h
         };
-
+        let min_wall_for_room = if cfg.buildings.interiors { 4.0 } else { 3.0 };
         let wall_h = ((height_m * cfg.buildings.height_multiplier) / scale)
             .round()
-            .clamp(3.0, 180.0) as i32;
-        let level_h = (floor_h_m / scale).round().clamp(3.0, 7.0) as i32;
+            .clamp(min_wall_for_room, 180.0) as i32;
 
         let min_h_effective = if b.min_height_m > 0.1 {
             b.min_height_m
@@ -1182,21 +1258,72 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         let half_span_x = ((x1 - x0) as f64 * 0.5).max(1.0);
         let half_span_z = ((z1 - z0) as f64 * 0.5).max(1.0);
 
-        // Pick a guaranteed real perimeter edge block for the main entrance
+        // Smart street-facing entrance door placement!
+        // Scores every non-corner straight perimeter wall facing open air by distance to nearest OSM road.
         let mut door_pos: Option<(i32, i32)> = None;
         if cfg.buildings.doors && footprint.len() >= 12 {
-            let mut best_dist = i64::MAX;
+            let mut best_score = f64::MAX;
             for &(x, z) in &footprint {
-                let is_s_edge = !is_in(x, z + 1);
-                let is_e = !is_in(x - 1, z) || !is_in(x + 1, z) || !is_in(x, z - 1) || is_s_edge;
-                if is_e {
-                    let score = ((x - cx) as i64).pow(2)
-                        + ((z - z1) as i64).pow(2)
-                        + if is_s_edge { 0 } else { 500 };
-                    if score < best_dist {
-                        best_dist = score;
-                        door_pos = Some((x, z));
+                let ow = !is_in(x - 1, z);
+                let oe = !is_in(x + 1, z);
+                let on = !is_in(x, z - 1);
+                let os = !is_in(x, z + 1);
+                let edge_cnt = ow as u8 + oe as u8 + on as u8 + os as u8;
+                // Must be a clean straight wall (not a corner, not an interior cell)
+                if edge_cnt != 1 {
+                    continue;
+                }
+                let (dnx, dnz) = if os {
+                    (0, 1)
+                } else if on {
+                    (0, -1)
+                } else if oe {
+                    (1, 0)
+                } else {
+                    (-1, 0)
+                };
+                // Must have walkable open air outside (not blocked by a neighbor building or water)
+                let ox = x + dnx;
+                let oz = z + dnz;
+                if !world.in_bounds_xz(ox, oz) {
+                    continue;
+                }
+                let out_sy = world.get_surface_y(ox, oz);
+                let out_ground = world.block_name(world.get_block_id(ox, out_sy, oz));
+                if out_ground.contains("water") {
+                    continue;
+                }
+                if world.get_block_id(ox, start_y, oz) != 0
+                    || world.get_block_id(ox, start_y + 1, oz) != 0
+                {
+                    continue;
+                }
+                // Prefer middle of a wall segment (solid wall on both left and right!)
+                let tx = -dnz;
+                let tz = dnx;
+                let wall_flanked = is_in(x + tx, z + tz) && is_in(x - tx, z - tz);
+                let flank_penalty = if wall_flanked { 0.0 } else { 25.0 };
+
+                // Distance to nearest road point (or fallback to center-south edge if no roads)
+                let dist_score = if !road_pts.is_empty() {
+                    let mut min_d2 = f64::MAX;
+                    for &(rx, rz) in &road_pts {
+                        let d2 = (rx - ox as f64).powi(2) + (rz - oz as f64).powi(2);
+                        if d2 < min_d2 {
+                            min_d2 = d2;
+                        }
                     }
+                    min_d2.sqrt()
+                } else {
+                    (((x - cx) as f64).powi(2) + ((z - z1) as f64).powi(2)).sqrt()
+                };
+
+                // Mild preference for closer elevation match so you don't step off a cliff
+                let height_diff = (out_sy - base_y).abs() as f64 * 4.5;
+                let total_score = dist_score + height_diff + flank_penalty;
+                if total_score < best_score {
+                    best_score = total_score;
+                    door_pos = Some((x, z));
                 }
             }
         }
@@ -1248,11 +1375,23 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     let in_floor_y = rel_y % level_h;
                     let is_floor_band = in_floor_y == 0;
 
-                    // Entrance door + canopy + flanking lantern
+                    // Entrance door + canopy + flanking lantern + walkable entrance stoop/steps!
                     if is_door_col && (rel_y == 0 || rel_y == 1) {
                         let half = if rel_y == 0 { "lower" } else { "upper" };
                         let door_str = format!("{}[facing={facing},half={half}]", kit.door_wood);
                         world.set_block(x, y, z, &door_str);
+                        if rel_y == 0 {
+                            // Ensure solid walkable step/landing right outside the door down to terrain
+                            let ox = x + nx;
+                            let oz = z + nz;
+                            let out_sy = world.get_surface_y(ox, oz);
+                            for sy_fill in out_sy.min(start_y - 1)..start_y {
+                                world.set_block_id(ox, sy_fill, oz, plinth_id);
+                            }
+                            if out_sy + 1 < start_y {
+                                set_if_air(world, ox + nx, start_y - 2, oz + nz, stoop_slab_id);
+                            }
+                        }
                         if cfg.buildings.awnings_balconies && rel_y == 1 {
                             set_if_air(world, x + nx, start_y + 2, z + nz, awning_id);
                             set_if_air(world, x + nx - nz, start_y + 2, z + nz + nx, awning_id);
@@ -1363,15 +1502,65 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     }
                 }
             } else if cfg.buildings.interiors {
+                // Functional rooms with 3-block-high ceilings, interior partition walls, doorways, stairs & furniture!
+                let rx = x - x0;
+                let rz = z - z0;
+                let room_span = 6;
+                let is_part_x = fw >= 10 && rx > 2 && rx < (fw as i32 - 3) && (rx % room_span == 0);
+                let is_part_z = fl >= 10 && rz > 2 && rz < (fl as i32 - 3) && (rz % room_span == 0);
+                let is_interior_doorway = (is_part_x && (rz % room_span == 3)) || (is_part_z && (rx % room_span == 3));
+                let is_partition = (is_part_x || is_part_z) && !is_interior_doorway;
+
+                // Dedicated interior staircase position connecting every floor vertically
+                let is_stair_col = wall_h >= level_h * 2 && fw >= 7 && fl >= 7 && rx == 2 && rz >= 2 && rz < 2 + level_h;
+                let stair_step = rz - 2;
+
+                // Room-local coordinates for functional furniture placement
+                let rlx = rx.rem_euclid(room_span);
+                let rlz = rz.rem_euclid(room_span);
+                let room_id = (rx / room_span) * 31 + (rz / room_span) * 17 + (b.id as i32);
+
                 for y in start_y..=top_y {
                     let rel_y = y - start_y;
-                    if rel_y == 0 || rel_y % level_h == 0 {
-                        world.set_block_id(x, y, z, floor_id);
+                    let floor_idx = rel_y / level_h;
+                    let in_floor_y = rel_y % level_h;
+
+                    if rel_y == 0 || in_floor_y == 0 {
+                        // Leave vertical stairwell opening above stairs so players can walk UP!
+                        if is_stair_col && floor_idx > 0 && stair_step >= 1 {
+                            world.set_block_id(x, y, z, air_id);
+                        } else {
+                            world.set_block_id(x, y, z, floor_id);
+                        }
+                    } else if is_stair_col && in_floor_y == stair_step + 1 && floor_idx * level_h + level_h < top_y - start_y {
+                        world.set_block_id(x, y, z, stair_id);
+                    } else if is_partition && !is_stair_col {
+                        // Clean interior room wall dividing spaces
+                        world.set_block_id(x, y, z, wall_accent_id);
                     } else if cfg.buildings.interior_lighting
-                        && (rel_y % level_h == level_h - 1)
-                        && (x % 5 == 0 && z % 5 == 0)
+                        && in_floor_y == level_h - 1
+                        && rlx == 3
+                        && rlz == 3
                     {
+                        // Flush ceiling lamp centered in every room (never blocks 3-block headroom!)
                         world.set_block_id(x, y, z, light_id);
+                    } else if in_floor_y == 1 && !is_partition && !is_stair_col && !is_interior_doorway {
+                        // Functional room furniture per floor
+                        if rlx == 1 && rlz == 1 {
+                            let furn = match (room_id + floor_idx).rem_euclid(4) {
+                                0 => bookshelf_id,
+                                1 => crafting_id,
+                                2 => furnace_id,
+                                _ => barrel_id,
+                            };
+                            world.set_block_id(x, y, z, furn);
+                        } else if rlx == 2 && rlz == 2 {
+                            world.set_block_id(x, y, z, table_id);
+                        } else if rlx == 2 && rlz == 3 && !is_retail {
+                            world.set_block_id(x, y, z, carpet_id);
+                        } else {
+                            world.set_block_id(x, y, z, air_id);
+                        }
                     } else {
                         world.set_block_id(x, y, z, air_id);
                     }
