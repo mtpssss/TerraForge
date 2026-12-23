@@ -1502,8 +1502,18 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         let half_span_x = ((x1 - x0) as f64 * 0.5).max(1.0);
         let half_span_z = ((z1 - z0) as f64 * 0.5).max(1.0);
 
+        let is_straight_wall = |px: i32, pz: i32, dnx: i32, dnz: i32| -> bool {
+            let tx = -dnz;
+            let tz = dnx;
+            is_in(px, pz)
+                && !is_in(px + dnx, pz + dnz)
+                && is_in(px - dnx, pz - dnz)
+                && is_in(px + tx, pz + tz)
+                && is_in(px - tx, pz - tz)
+        };
+
         // Smart street-facing entrance door placement!
-        // Scores every non-corner straight perimeter wall facing open air by distance to nearest OSM road.
+        // Never places a door on a corner or right next to a corner!
         let mut door_pos: Option<(i32, i32)> = None;
         if cfg.buildings.doors && footprint.len() >= 12 {
             let mut best_score = f64::MAX;
@@ -1525,6 +1535,22 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     (1, 0)
                 } else {
                     (-1, 0)
+                };
+                // Must be strictly framed by wall cells on BOTH left & right (never on or touching a corner!)
+                let tx = -dnz;
+                let tz = dnx;
+                if !is_in(x + tx, z + tz) || !is_in(x - tx, z - tz) {
+                    continue;
+                }
+                let left_straight = is_straight_wall(x + tx, z + tz, dnx, dnz);
+                let right_straight = is_straight_wall(x - tx, z - tz, dnx, dnz);
+                if (!left_straight || !right_straight) && footprint.len() >= 24 {
+                    continue;
+                }
+                let flank_penalty = match (left_straight, right_straight) {
+                    (true, true) => 0.0,
+                    (true, false) | (false, true) => 120.0,
+                    (false, false) => 300.0,
                 };
                 // Must have walkable open air outside (not blocked by a neighbor building or water)
                 let ox = x + dnx;
@@ -1559,11 +1585,6 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 } else {
                     0.0
                 };
-                // Prefer middle of a wall segment (solid wall on both left and right!)
-                let tx = -dnz;
-                let tz = dnx;
-                let wall_flanked = is_in(x + tx, z + tz) && is_in(x - tx, z - tz);
-                let flank_penalty = if wall_flanked { 0.0 } else { 25.0 };
 
                 // Distance to nearest road point (or fallback to center-south edge if no roads)
                 let dist_score = if !road_pts.is_empty() {
@@ -1599,20 +1620,19 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 let os = !is_in(dx, dz + 1);
                 let (cand_x, cand_z) = if on || os { (dx + 1, dz) } else { (dx, dz + 1) };
                 let (dnx, dnz) = if os { (0, 1) } else if on { (0, -1) } else if oe { (1, 0) } else { (-1, 0) };
+                let tx = -dnz;
+                let tz = dnx;
                 let cox = cand_x + dnx;
                 let coz = cand_z + dnz;
                 let cix = cand_x - dnx;
                 let ciz = cand_z - dnz;
-                if is_in(cand_x, cand_z)
+                if is_straight_wall(cand_x, cand_z, dnx, dnz)
+                    && is_straight_wall(cand_x + tx, cand_z + tz, dnx, dnz)
+                    && is_straight_wall(dx - tx, dz - tz, dnx, dnz)
                     && is_in(cix, ciz)
                     && world.in_bounds_xz(cox, coz)
                     && world.get_block_id(cox, start_y + 1, coz) == 0
                     && world.get_block_id(cox, start_y + 2, coz) == 0
-                    && ((!is_in(cand_x - 1, cand_z) as u8)
-                        + (!is_in(cand_x + 1, cand_z) as u8)
-                        + (!is_in(cand_x, cand_z - 1) as u8)
-                        + (!is_in(cand_x, cand_z + 1) as u8)
-                        == 1)
                     && !(ow && oe)
                 {
                     Some((cand_x, cand_z))
@@ -2248,7 +2268,12 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             && is_door_clearance_ok(world, x + dx, y + 1, z + dz);
         let back_ok = is_door_clearance_ok(world, x - dx, y, z - dz)
             && is_door_clearance_ok(world, x - dx, y + 1, z - dz);
-        if !(front_ok && back_ok) {
+        // Also ensure both left & right jambs are solid wall/door (never a floating corner door!)
+        let tx = -dz;
+        let tz = dx;
+        let left_jamb_ok = world.in_bounds(x + tx, y, z + tz) && world.get_block_id(x + tx, y, z + tz) != 0;
+        let right_jamb_ok = world.in_bounds(x - tx, y, z - tz) && world.get_block_id(x - tx, y, z - tz) != 0;
+        if !(front_ok && back_ok && left_jamb_ok && right_jamb_ok) {
             world.set_block_id(x, y, z, fallback_wall_id);
             if world.in_bounds(x, y + 1, z) {
                 let up = world.block_name(world.get_block_id(x, y + 1, z));

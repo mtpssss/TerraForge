@@ -42,6 +42,9 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
     let fence_id = world.intern_block("minecraft:iron_bars");
     let pillar_id = world.intern_block("minecraft:stone_bricks");
     let air_id = 0u16;
+    // Track every carriageway (asphalt/deck) pixel so streetlights NEVER spawn on a road or intersection!
+    let mut road_deck_mask = vec![false; world.width * world.length];
+    let mut lamp_candidates: Vec<(i32, i32)> = Vec::new();
 
     for road in &osm.roads {
         let base_w = (road.width_m / scale) * cfg.roads.highway_width_scale;
@@ -190,6 +193,9 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                         };
 
                         world.set_block_id(x, road_y, z, bid);
+                        if !is_path {
+                            road_deck_mask[z as usize * world.width + x as usize] = true;
+                        }
                         // Clear air above road deck
                         if !road.is_tunnel {
                             for cy in (road_y + 1)..=(road_y + 4) {
@@ -226,7 +232,7 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                 }
             }
 
-            // Procedural streetlights along major roads (skip water & occupied blocks)
+            // Collect streetlight candidates along major roads; place them in a post-pass after ALL roads are paved!
             if cfg.roads.streetlights && is_major && seg_len >= 6.0 {
                 let spacing = cfg.roads.streetlight_spacing.max(6) as f64;
                 let nx = -uz;
@@ -234,22 +240,58 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                 let mut dist_along = spacing * 0.5;
                 let mut side = 1.0;
                 while dist_along < seg_len {
-                    let lx = (ax + ux * dist_along + nx * (half_w + 0.9) * side).round() as i32;
-                    let lz = (az + uz * dist_along + nz * (half_w + 0.9) * side).round() as i32;
-                    if world.in_bounds_xz(lx, lz) {
-                        let ly = world.get_surface_y(lx, lz);
-                        let ground_name = world.block_name(world.get_block_id(lx, ly, lz));
-                        if !ground_name.contains("water") && world.get_block_id(lx, ly + 1, lz) == 0 {
-                            world.set_block(lx, ly + 1, lz, "minecraft:iron_bars");
-                            world.set_block(lx, ly + 2, lz, "minecraft:iron_bars");
-                            world.set_block(lx, ly + 3, lz, "minecraft:iron_bars");
-                            world.set_block(lx, ly + 4, lz, "minecraft:lantern");
-                        }
-                    }
+                    let lx = (ax + ux * dist_along + nx * (half_w + 1.15) * side).round() as i32;
+                    let lz = (az + uz * dist_along + nz * (half_w + 1.15) * side).round() as i32;
+                    lamp_candidates.push((lx, lz));
                     dist_along += spacing;
                     side = -side;
                 }
             }
+        }
+    }
+
+    // Post-pass: place streetlights ONLY on true sidewalks/verges (never on asphalt, crosswalks or intersections!)
+    if cfg.roads.streetlights {
+        let w_usize = world.width;
+        let w = world.width as i32;
+        let l = world.length as i32;
+        let is_deck = |px: i32, pz: i32| -> bool {
+            if px < 0 || pz < 0 || px >= w || pz >= l {
+                return false;
+            }
+            road_deck_mask[pz as usize * w_usize + px as usize]
+        };
+        for (lx, lz) in lamp_candidates {
+            if !world.in_bounds_xz(lx, lz) || is_deck(lx, lz) {
+                continue;
+            }
+            // Reject narrow triangular islands or road-adjacent corners (check all 8 neighbors!)
+            let road_neighbors = is_deck(lx + 1, lz) as u8
+                + is_deck(lx - 1, lz) as u8
+                + is_deck(lx, lz + 1) as u8
+                + is_deck(lx, lz - 1) as u8;
+            if road_neighbors >= 2 {
+                continue;
+            }
+            let ly = world.get_surface_y(lx, lz);
+            let ground_name = world.block_name(world.get_block_id(lx, ly, lz));
+            if ground_name.contains("water")
+                || matches!(
+                    ground_name,
+                    "minecraft:gray_concrete"
+                        | "minecraft:cyan_terracotta"
+                        | "minecraft:polished_blackstone"
+                        | "minecraft:white_concrete"
+                        | "minecraft:yellow_concrete"
+                )
+                || world.get_block_id(lx, ly + 1, lz) != 0
+            {
+                continue;
+            }
+            world.set_block(lx, ly + 1, lz, "minecraft:iron_bars");
+            world.set_block(lx, ly + 2, lz, "minecraft:iron_bars");
+            world.set_block(lx, ly + 3, lz, "minecraft:iron_bars");
+            world.set_block(lx, ly + 4, lz, "minecraft:lantern");
         }
     }
 }

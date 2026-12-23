@@ -177,6 +177,50 @@ pub fn build_details(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConf
         world.set_block(x, y, z, &state);
     }
 
+    // Helper: detect road asphalt / lane markings so poles & lamps never spawn in the middle of a road
+    let is_road_ground = |w: &VoxelWorld, px: i32, py: i32, pz: i32| -> bool {
+        let nm = w.block_name(w.get_block_id(px, py, pz));
+        matches!(
+            nm,
+            "minecraft:gray_concrete"
+                | "minecraft:cyan_terracotta"
+                | "minecraft:polished_blackstone"
+                | "minecraft:white_concrete"
+                | "minecraft:yellow_concrete"
+        )
+    };
+    let find_verge_spot = |w: &VoxelWorld, ox: i32, oz: i32| -> Option<(i32, i32, i32)> {
+        let osy = w.get_surface_y(ox, oz);
+        if !is_road_ground(w, ox, osy, oz)
+            && !w.block_name(w.get_block_id(ox, osy, oz)).contains("water")
+            && w.get_block_id(ox, osy + 1, oz) == 0
+        {
+            return Some((ox, osy, oz));
+        }
+        for r in 1i32..=4 {
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs() != r && dz.abs() != r {
+                        continue;
+                    }
+                    let nx = ox + dx;
+                    let nz = oz + dz;
+                    if !w.in_bounds_xz(nx, nz) {
+                        continue;
+                    }
+                    let nsy = w.get_surface_y(nx, nz);
+                    if !is_road_ground(w, nx, nsy, nz)
+                        && !w.block_name(w.get_block_id(nx, nsy, nz)).contains("water")
+                        && w.get_block_id(nx, nsy + 1, nz) == 0
+                    {
+                        return Some((nx, nsy, nz));
+                    }
+                }
+            }
+        }
+        None
+    };
+
     // Point micro-details
     for node in &osm.nodes {
         let x = node.x.round() as i32;
@@ -188,16 +232,20 @@ pub fn build_details(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConf
 
         match node.kind.as_str() {
             "street_lamp" if cfg.roads.streetlights => {
-                world.set_block(x, sy + 1, z, "minecraft:iron_bars");
-                world.set_block(x, sy + 2, z, "minecraft:iron_bars");
-                world.set_block(x, sy + 3, z, "minecraft:iron_bars");
-                world.set_block(x, sy + 4, z, "minecraft:lantern");
+                if let Some((lx, ly, lz)) = find_verge_spot(world, x, z) {
+                    world.set_block(lx, ly + 1, lz, "minecraft:iron_bars");
+                    world.set_block(lx, ly + 2, lz, "minecraft:iron_bars");
+                    world.set_block(lx, ly + 3, lz, "minecraft:iron_bars");
+                    world.set_block(lx, ly + 4, lz, "minecraft:lantern");
+                }
             }
             "traffic_signals" if cfg.details.traffic_signals => {
-                world.set_block(x, sy + 1, z, "minecraft:iron_bars");
-                world.set_block(x, sy + 2, z, "minecraft:iron_bars");
-                world.set_block(x, sy + 3, z, "minecraft:black_concrete");
-                world.set_block(x, sy + 4, z, "minecraft:ochre_froglight");
+                if let Some((lx, ly, lz)) = find_verge_spot(world, x, z) {
+                    world.set_block(lx, ly + 1, lz, "minecraft:iron_bars");
+                    world.set_block(lx, ly + 2, lz, "minecraft:iron_bars");
+                    world.set_block(lx, ly + 3, lz, "minecraft:black_concrete");
+                    world.set_block(lx, ly + 4, lz, "minecraft:ochre_froglight");
+                }
             }
             "bench" if cfg.details.benches => {
                 world.set_block(x, sy + 1, z, "minecraft:oak_stairs");
@@ -210,11 +258,13 @@ pub fn build_details(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConf
                 world.set_block(x, sy + 1, z, "minecraft:polished_andesite_wall");
             }
             "power_pole" if cfg.details.power_poles => {
-                for dy in 1..=7 {
-                    world.set_block(x, sy + dy, z, "minecraft:iron_bars");
+                if let Some((lx, ly, lz)) = find_verge_spot(world, x, z) {
+                    for dy in 1..=7 {
+                        world.set_block(lx, ly + dy, lz, "minecraft:iron_bars");
+                    }
+                    world.set_block(lx - 1, ly + 6, lz, "minecraft:iron_bars");
+                    world.set_block(lx + 1, ly + 6, lz, "minecraft:iron_bars");
                 }
-                world.set_block(x - 1, sy + 6, z, "minecraft:iron_bars");
-                world.set_block(x + 1, sy + 6, z, "minecraft:iron_bars");
             }
             "fountain" if cfg.water.fountains => {
                 for dz in -2i32..=2 {
