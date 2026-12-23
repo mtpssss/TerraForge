@@ -22,12 +22,32 @@ export type SelectionMode = 'rect' | 'circle' | 'polygon' | 'zone';
 
 export type BuildingPresetId =
   | 'auto_osm'
+  | 'ru_city_classic'
+  | 'ru_city_panel'
+  | 'ru_village'
+  | 'eu_city_haussmann'
+  | 'eu_village_alpine'
+  | 'eu_mediterranean'
+  | 'jp_city_modern'
+  | 'jp_village'
+  | 'us_city_downtown'
+  | 'us_suburb'
+  | 'me_desert_city'
   | 'modern_glass'
   | 'stalin_classic'
   | 'brick_loft'
   | 'nordic_panel'
   | 'medieval_timber'
   | 'cyber_obsidian';
+
+export type BuildingColorScheme =
+  | 'preset_multi'
+  | 'warm_pastel'
+  | 'cool_nordic'
+  | 'vibrant_europe'
+  | 'earth_natural'
+  | 'monochrome'
+  | 'random_all';
 
 export interface BlockPaletteSettings {
   override_osm_materials: boolean;
@@ -68,6 +88,8 @@ export interface GenerationConfig {
   buildings: {
     enabled: boolean;
     preset: BuildingPresetId;
+    color_scheme: BuildingColorScheme;
+    color_variation: boolean;
     height_multiplier: number;
     default_levels: number;
     meters_per_level: number;

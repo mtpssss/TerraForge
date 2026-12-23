@@ -8,35 +8,144 @@ use crate::world::VoxelWorld;
 /// out of which buildings (small houses, apartments, skyscrapers, landmarks) are assembled.
 #[derive(Clone, Copy)]
 struct ArchitecturalKit {
-    plinth: &'static str,       // Ground-floor base & foundation on slopes
-    pilaster: &'static str,     // Structural corner & bay-divider columns
-    wall: &'static str,         // Primary facade wall block
-    wall_accent: &'static str,  // Secondary vertical/spandrel accent rib
-    belt_course: &'static str,  // Horizontal molding between floors
-    cornice: &'static str,      // Projecting roofline crown / trim
-    window: &'static str,       // Standard upper-floor glazing
-    window_tall: &'static str,  // Ground lobby / skyscraper glass
-    roof: &'static str,         // Primary roof surface
-    roof_trim: &'static str,    // Ridge cap / corner caps / parapet trim
-    balcony_slab: &'static str, // Projecting balcony floor slab
-    balcony_rail: &'static str, // Balcony railing
-    awning: &'static str,       // Entrance canopy slab
-    sill_slab: &'static str,    // Under-window ledge / sill
-    floor: &'static str,        // Interior floorplates
-    light: &'static str,        // Interior & entrance lighting
-    door_wood: &'static str,    // Door block prefix (e.g. "minecraft:dark_oak_door")
-    chimney: &'static str,      // Chimney stack block for pitched roofs
+    plinth: &'static str,
+    pilaster: &'static str,
+    wall: &'static str,
+    wall_palette: &'static [&'static str], // Multiple harmonious wall shades per preset
+    wall_accent: &'static str,
+    belt_course: &'static str,
+    cornice: &'static str,
+    window: &'static str,
+    window_tall: &'static str,
+    roof: &'static str,
+    roof_palette: &'static [&'static str], // Multiple harmonious roof shades per preset
+    roof_trim: &'static str,
+    balcony_slab: &'static str,
+    balcony_rail: &'static str,
+    awning: &'static str,
+    sill_slab: &'static str,
+    floor: &'static str,
+    light: &'static str,
+    door_wood: &'static str,
+    chimney: &'static str,
     has_balconies: bool,
     has_sills: bool,
-    curtain_wall: bool,         // Full glass bay rhythm (modern skyscrapers)
-    timber_frame: bool,         // Cross-beam facade framing (medieval)
+    curtain_wall: bool,
+    timber_frame: bool,
     default_roof: &'static str,
-    accent_glow: bool,          // Glowing roofline accent strip on tall towers
+    accent_glow: bool,
+}
+
+fn color_scheme_palettes(scheme: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    match scheme {
+        "warm_pastel" => Some((
+            &[
+                "minecraft:white_terracotta",
+                "minecraft:smooth_sandstone",
+                "minecraft:yellow_terracotta",
+                "minecraft:pink_terracotta",
+                "minecraft:orange_terracotta",
+            ],
+            &[
+                "minecraft:red_terracotta",
+                "minecraft:terracotta",
+                "minecraft:brown_terracotta",
+                "minecraft:spruce_planks",
+            ],
+        )),
+        "cool_nordic" => Some((
+            &[
+                "minecraft:calcite",
+                "minecraft:white_concrete",
+                "minecraft:light_gray_concrete",
+                "minecraft:light_blue_terracotta",
+                "minecraft:polished_andesite",
+            ],
+            &[
+                "minecraft:deepslate_tiles",
+                "minecraft:gray_concrete",
+                "minecraft:blue_terracotta",
+                "minecraft:stone_bricks",
+            ],
+        )),
+        "vibrant_europe" => Some((
+            &[
+                "minecraft:yellow_terracotta",
+                "minecraft:light_blue_terracotta",
+                "minecraft:pink_terracotta",
+                "minecraft:white_concrete",
+                "minecraft:green_terracotta",
+                "minecraft:orange_terracotta",
+            ],
+            &[
+                "minecraft:red_terracotta",
+                "minecraft:oxidized_copper",
+                "minecraft:blue_terracotta",
+                "minecraft:deepslate_tiles",
+            ],
+        )),
+        "earth_natural" => Some((
+            &[
+                "minecraft:oak_planks",
+                "minecraft:spruce_planks",
+                "minecraft:bricks",
+                "minecraft:sandstone",
+                "minecraft:mud_bricks",
+                "minecraft:stone_bricks",
+            ],
+            &[
+                "minecraft:dark_oak_planks",
+                "minecraft:spruce_planks",
+                "minecraft:terracotta",
+                "minecraft:moss_block",
+            ],
+        )),
+        "monochrome" => Some((
+            &[
+                "minecraft:white_concrete",
+                "minecraft:light_gray_concrete",
+                "minecraft:gray_concrete",
+                "minecraft:deepslate_tiles",
+                "minecraft:black_concrete",
+            ],
+            &[
+                "minecraft:black_concrete",
+                "minecraft:polished_blackstone",
+                "minecraft:gray_concrete",
+                "minecraft:light_gray_concrete",
+            ],
+        )),
+        "random_all" => Some((
+            &[
+                "minecraft:white_concrete",
+                "minecraft:white_terracotta",
+                "minecraft:yellow_terracotta",
+                "minecraft:orange_terracotta",
+                "minecraft:pink_terracotta",
+                "minecraft:light_blue_terracotta",
+                "minecraft:green_terracotta",
+                "minecraft:bricks",
+                "minecraft:smooth_sandstone",
+                "minecraft:calcite",
+                "minecraft:light_gray_concrete",
+                "minecraft:terracotta",
+            ],
+            &[
+                "minecraft:red_terracotta",
+                "minecraft:deepslate_tiles",
+                "minecraft:oxidized_copper",
+                "minecraft:dark_oak_planks",
+                "minecraft:spruce_planks",
+                "minecraft:gray_concrete",
+                "minecraft:blue_terracotta",
+            ],
+        )),
+        _ => None,
+    }
 }
 
 fn select_kit(preset: &str, b: &OsmBuilding, area_m2: f64) -> ArchitecturalKit {
     let resolved = if preset == "auto_osm" || preset.is_empty() {
-        // Choose the most fitting architectural kit automatically from OSM building type/material
         let key = b.building_type.as_str();
         let mat = b.material.as_deref().unwrap_or("");
         if mat == "glass" || matches!(key, "office" | "hotel") && area_m2 > 500.0 {
@@ -44,20 +153,24 @@ fn select_kit(preset: &str, b: &OsmBuilding, area_m2: f64) -> ArchitecturalKit {
         } else if mat == "brick" || matches!(key, "industrial" | "warehouse" | "factory") {
             "brick_loft"
         } else if matches!(key, "church" | "cathedral" | "chapel" | "civic" | "public" | "townhall" | "university") {
-            "stalin_classic"
+            "ru_city_classic"
         } else if matches!(key, "house" | "detached" | "cabin" | "hut" | "bungalow" | "villa") {
-            if b.id % 3 == 0 { "medieval_timber" } else { "nordic_panel" }
+            match b.id % 3 {
+                0 => "eu_village_alpine",
+                1 => "ru_village",
+                _ => "us_suburb",
+            }
         } else if matches!(key, "apartments" | "residential" | "dormitory") {
             match b.id % 4 {
-                0 => "stalin_classic",
-                1 => "nordic_panel",
-                2 => "brick_loft",
-                _ => "modern_glass",
+                0 => "ru_city_classic",
+                1 => "ru_city_panel",
+                2 => "eu_city_haussmann",
+                _ => "brick_loft",
             }
         } else {
             match b.id % 3 {
-                0 => "stalin_classic",
-                1 => "nordic_panel",
+                0 => "eu_city_haussmann",
+                1 => "ru_city_classic",
                 _ => "brick_loft",
             }
         }
@@ -66,42 +179,30 @@ fn select_kit(preset: &str, b: &OsmBuilding, area_m2: f64) -> ArchitecturalKit {
     };
 
     match resolved {
-        "modern_glass" => ArchitecturalKit {
-            plinth: "minecraft:polished_blackstone",
-            pilaster: "minecraft:gray_concrete",
-            wall: "minecraft:white_concrete",
-            wall_accent: "minecraft:light_gray_concrete",
-            belt_course: "minecraft:gray_concrete",
-            cornice: "minecraft:smooth_quartz",
-            window: "minecraft:cyan_stained_glass",
-            window_tall: "minecraft:light_blue_stained_glass",
-            roof: "minecraft:gray_concrete",
-            roof_trim: "minecraft:smooth_stone_slab",
-            balcony_slab: "minecraft:smooth_quartz_slab",
-            balcony_rail: "minecraft:iron_bars",
-            awning: "minecraft:smooth_stone_slab",
-            sill_slab: "minecraft:smooth_stone_slab",
-            floor: "minecraft:light_gray_concrete",
-            light: "minecraft:sea_lantern",
-            door_wood: "minecraft:iron_door",
-            chimney: "minecraft:gray_concrete",
-            has_balconies: false,
-            has_sills: false,
-            curtain_wall: true,
-            timber_frame: false,
-            default_roof: "flat",
-            accent_glow: true,
-        },
-        "stalin_classic" => ArchitecturalKit {
+        "ru_city_classic" | "stalin_classic" => ArchitecturalKit {
             plinth: "minecraft:polished_andesite",
             pilaster: "minecraft:smooth_sandstone",
             wall: "minecraft:white_terracotta",
+            wall_palette: &[
+                "minecraft:white_terracotta",
+                "minecraft:yellow_terracotta",
+                "minecraft:pink_terracotta",
+                "minecraft:smooth_sandstone",
+                "minecraft:orange_terracotta",
+                "minecraft:calcite",
+            ],
             wall_accent: "minecraft:calcite",
             belt_course: "minecraft:smooth_stone",
             cornice: "minecraft:chiseled_stone_bricks",
             window: "minecraft:gray_stained_glass",
             window_tall: "minecraft:light_gray_stained_glass",
             roof: "minecraft:oxidized_copper",
+            roof_palette: &[
+                "minecraft:oxidized_copper",
+                "minecraft:weathered_copper",
+                "minecraft:deepslate_tiles",
+                "minecraft:red_terracotta",
+            ],
             roof_trim: "minecraft:deepslate_tile_slab",
             balcony_slab: "minecraft:smooth_stone_slab",
             balcony_rail: "minecraft:iron_bars",
@@ -118,16 +219,419 @@ fn select_kit(preset: &str, b: &OsmBuilding, area_m2: f64) -> ArchitecturalKit {
             default_roof: "hipped",
             accent_glow: false,
         },
+        "ru_city_panel" => ArchitecturalKit {
+            plinth: "minecraft:stone_bricks",
+            pilaster: "minecraft:light_gray_concrete",
+            wall: "minecraft:light_gray_concrete",
+            wall_palette: &[
+                "minecraft:light_gray_concrete",
+                "minecraft:white_concrete",
+                "minecraft:white_terracotta",
+                "minecraft:pink_terracotta",
+                "minecraft:yellow_terracotta",
+                "minecraft:green_terracotta",
+                "minecraft:light_blue_terracotta",
+            ],
+            wall_accent: "minecraft:gray_concrete",
+            belt_course: "minecraft:light_gray_concrete",
+            cornice: "minecraft:polished_andesite",
+            window: "minecraft:light_gray_stained_glass",
+            window_tall: "minecraft:gray_stained_glass",
+            roof: "minecraft:gray_concrete",
+            roof_palette: &[
+                "minecraft:gray_concrete",
+                "minecraft:light_gray_concrete",
+                "minecraft:deepslate_tiles",
+            ],
+            roof_trim: "minecraft:smooth_stone_slab",
+            balcony_slab: "minecraft:smooth_stone_slab",
+            balcony_rail: "minecraft:iron_bars",
+            awning: "minecraft:smooth_stone_slab",
+            sill_slab: "minecraft:smooth_stone_slab",
+            floor: "minecraft:oak_planks",
+            light: "minecraft:sea_lantern",
+            door_wood: "minecraft:iron_door",
+            chimney: "minecraft:stone_bricks",
+            has_balconies: true,
+            has_sills: true,
+            curtain_wall: false,
+            timber_frame: false,
+            default_roof: "flat",
+            accent_glow: false,
+        },
+        "ru_village" => ArchitecturalKit {
+            plinth: "minecraft:cobblestone",
+            pilaster: "minecraft:spruce_log",
+            wall: "minecraft:spruce_planks",
+            wall_palette: &[
+                "minecraft:spruce_planks",
+                "minecraft:oak_planks",
+                "minecraft:dark_oak_planks",
+                "minecraft:stripped_spruce_log",
+                "minecraft:white_terracotta",
+            ],
+            wall_accent: "minecraft:oak_log",
+            belt_course: "minecraft:spruce_log",
+            cornice: "minecraft:dark_oak_planks",
+            window: "minecraft:light_blue_stained_glass",
+            window_tall: "minecraft:yellow_stained_glass",
+            roof: "minecraft:red_terracotta",
+            roof_palette: &[
+                "minecraft:red_terracotta",
+                "minecraft:spruce_planks",
+                "minecraft:dark_oak_planks",
+                "minecraft:oxidized_copper",
+                "minecraft:terracotta",
+            ],
+            roof_trim: "minecraft:dark_oak_slab",
+            balcony_slab: "minecraft:spruce_slab",
+            balcony_rail: "minecraft:spruce_fence",
+            awning: "minecraft:spruce_slab",
+            sill_slab: "minecraft:white_terracotta",
+            floor: "minecraft:spruce_planks",
+            light: "minecraft:lantern",
+            door_wood: "minecraft:spruce_door",
+            chimney: "minecraft:bricks",
+            has_balconies: false,
+            has_sills: true,
+            curtain_wall: false,
+            timber_frame: true,
+            default_roof: "gabled",
+            accent_glow: false,
+        },
+        "eu_city_haussmann" => ArchitecturalKit {
+            plinth: "minecraft:polished_andesite",
+            pilaster: "minecraft:calcite",
+            wall: "minecraft:smooth_sandstone",
+            wall_palette: &[
+                "minecraft:smooth_sandstone",
+                "minecraft:calcite",
+                "minecraft:white_terracotta",
+                "minecraft:sandstone",
+                "minecraft:light_gray_concrete",
+            ],
+            wall_accent: "minecraft:white_concrete",
+            belt_course: "minecraft:smooth_quartz",
+            cornice: "minecraft:smooth_quartz",
+            window: "minecraft:gray_stained_glass",
+            window_tall: "minecraft:light_gray_stained_glass",
+            roof: "minecraft:deepslate_tiles",
+            roof_palette: &[
+                "minecraft:deepslate_tiles",
+                "minecraft:red_terracotta",
+                "minecraft:oxidized_copper",
+                "minecraft:blue_terracotta",
+            ],
+            roof_trim: "minecraft:deepslate_tile_slab",
+            balcony_slab: "minecraft:smooth_stone_slab",
+            balcony_rail: "minecraft:iron_bars",
+            awning: "minecraft:smooth_stone_slab",
+            sill_slab: "minecraft:smooth_quartz_slab",
+            floor: "minecraft:oak_planks",
+            light: "minecraft:ochre_froglight",
+            door_wood: "minecraft:dark_oak_door",
+            chimney: "minecraft:stone_bricks",
+            has_balconies: true,
+            has_sills: true,
+            curtain_wall: false,
+            timber_frame: false,
+            default_roof: "hipped",
+            accent_glow: false,
+        },
+        "eu_village_alpine" | "medieval_timber" => ArchitecturalKit {
+            plinth: "minecraft:cobblestone",
+            pilaster: "minecraft:dark_oak_log",
+            wall: "minecraft:white_terracotta",
+            wall_palette: &[
+                "minecraft:white_terracotta",
+                "minecraft:calcite",
+                "minecraft:spruce_planks",
+                "minecraft:smooth_sandstone",
+                "minecraft:oak_planks",
+            ],
+            wall_accent: "minecraft:spruce_planks",
+            belt_course: "minecraft:dark_oak_planks",
+            cornice: "minecraft:dark_oak_planks",
+            window: "minecraft:glass",
+            window_tall: "minecraft:yellow_stained_glass",
+            roof: "minecraft:red_terracotta",
+            roof_palette: &[
+                "minecraft:red_terracotta",
+                "minecraft:dark_oak_planks",
+                "minecraft:spruce_planks",
+                "minecraft:deepslate_tiles",
+            ],
+            roof_trim: "minecraft:dark_oak_slab",
+            balcony_slab: "minecraft:dark_oak_slab",
+            balcony_rail: "minecraft:dark_oak_fence",
+            awning: "minecraft:dark_oak_slab",
+            sill_slab: "minecraft:spruce_slab",
+            floor: "minecraft:oak_planks",
+            light: "minecraft:lantern",
+            door_wood: "minecraft:dark_oak_door",
+            chimney: "minecraft:cobblestone",
+            has_balconies: true,
+            has_sills: true,
+            curtain_wall: false,
+            timber_frame: true,
+            default_roof: "gabled",
+            accent_glow: false,
+        },
+        "eu_mediterranean" => ArchitecturalKit {
+            plinth: "minecraft:sandstone",
+            pilaster: "minecraft:calcite",
+            wall: "minecraft:calcite",
+            wall_palette: &[
+                "minecraft:calcite",
+                "minecraft:white_concrete",
+                "minecraft:yellow_terracotta",
+                "minecraft:orange_terracotta",
+                "minecraft:pink_terracotta",
+                "minecraft:smooth_sandstone",
+            ],
+            wall_accent: "minecraft:light_blue_terracotta",
+            belt_course: "minecraft:smooth_sandstone",
+            cornice: "minecraft:white_concrete",
+            window: "minecraft:light_blue_stained_glass",
+            window_tall: "minecraft:cyan_stained_glass",
+            roof: "minecraft:red_terracotta",
+            roof_palette: &[
+                "minecraft:red_terracotta",
+                "minecraft:terracotta",
+                "minecraft:orange_terracotta",
+                "minecraft:blue_concrete",
+            ],
+            roof_trim: "minecraft:smooth_sandstone_slab",
+            balcony_slab: "minecraft:smooth_sandstone_slab",
+            balcony_rail: "minecraft:iron_bars",
+            awning: "minecraft:orange_terracotta",
+            sill_slab: "minecraft:smooth_sandstone_slab",
+            floor: "minecraft:terracotta",
+            light: "minecraft:lantern",
+            door_wood: "minecraft:acacia_door",
+            chimney: "minecraft:smooth_sandstone",
+            has_balconies: true,
+            has_sills: true,
+            curtain_wall: false,
+            timber_frame: false,
+            default_roof: "hipped",
+            accent_glow: false,
+        },
+        "jp_city_modern" => ArchitecturalKit {
+            plinth: "minecraft:polished_blackstone",
+            pilaster: "minecraft:gray_concrete",
+            wall: "minecraft:white_concrete",
+            wall_palette: &[
+                "minecraft:white_concrete",
+                "minecraft:light_gray_concrete",
+                "minecraft:gray_concrete",
+                "minecraft:calcite",
+                "minecraft:cyan_terracotta",
+            ],
+            wall_accent: "minecraft:polished_andesite",
+            belt_course: "minecraft:gray_concrete",
+            cornice: "minecraft:smooth_quartz",
+            window: "minecraft:cyan_stained_glass",
+            window_tall: "minecraft:light_blue_stained_glass",
+            roof: "minecraft:gray_concrete",
+            roof_palette: &[
+                "minecraft:gray_concrete",
+                "minecraft:deepslate_tiles",
+                "minecraft:light_gray_concrete",
+            ],
+            roof_trim: "minecraft:smooth_stone_slab",
+            balcony_slab: "minecraft:smooth_stone_slab",
+            balcony_rail: "minecraft:iron_bars",
+            awning: "minecraft:smooth_stone_slab",
+            sill_slab: "minecraft:smooth_stone_slab",
+            floor: "minecraft:birch_planks",
+            light: "minecraft:sea_lantern",
+            door_wood: "minecraft:iron_door",
+            chimney: "minecraft:gray_concrete",
+            has_balconies: true,
+            has_sills: false,
+            curtain_wall: true,
+            timber_frame: false,
+            default_roof: "flat",
+            accent_glow: true,
+        },
+        "jp_village" => ArchitecturalKit {
+            plinth: "minecraft:stone_bricks",
+            pilaster: "minecraft:dark_oak_log",
+            wall: "minecraft:dark_oak_planks",
+            wall_palette: &[
+                "minecraft:dark_oak_planks",
+                "minecraft:spruce_planks",
+                "minecraft:white_terracotta",
+                "minecraft:calcite",
+            ],
+            wall_accent: "minecraft:calcite",
+            belt_course: "minecraft:dark_oak_planks",
+            cornice: "minecraft:spruce_planks",
+            window: "minecraft:white_stained_glass",
+            window_tall: "minecraft:yellow_stained_glass",
+            roof: "minecraft:deepslate_tiles",
+            roof_palette: &[
+                "minecraft:deepslate_tiles",
+                "minecraft:polished_blackstone",
+                "minecraft:gray_concrete",
+            ],
+            roof_trim: "minecraft:deepslate_tile_slab",
+            balcony_slab: "minecraft:dark_oak_slab",
+            balcony_rail: "minecraft:dark_oak_fence",
+            awning: "minecraft:deepslate_tile_slab",
+            sill_slab: "minecraft:dark_oak_slab",
+            floor: "minecraft:birch_planks",
+            light: "minecraft:lantern",
+            door_wood: "minecraft:dark_oak_door",
+            chimney: "minecraft:deepslate_bricks",
+            has_balconies: true,
+            has_sills: true,
+            curtain_wall: false,
+            timber_frame: true,
+            default_roof: "gabled",
+            accent_glow: false,
+        },
+        "us_city_downtown" | "modern_glass" => ArchitecturalKit {
+            plinth: "minecraft:polished_blackstone",
+            pilaster: "minecraft:gray_concrete",
+            wall: "minecraft:white_concrete",
+            wall_palette: &[
+                "minecraft:white_concrete",
+                "minecraft:light_gray_concrete",
+                "minecraft:gray_concrete",
+                "minecraft:bricks",
+                "minecraft:smooth_sandstone",
+            ],
+            wall_accent: "minecraft:black_concrete",
+            belt_course: "minecraft:gray_concrete",
+            cornice: "minecraft:smooth_quartz",
+            window: "minecraft:cyan_stained_glass",
+            window_tall: "minecraft:light_blue_stained_glass",
+            roof: "minecraft:gray_concrete",
+            roof_palette: &[
+                "minecraft:gray_concrete",
+                "minecraft:black_concrete",
+                "minecraft:deepslate_tiles",
+            ],
+            roof_trim: "minecraft:smooth_stone_slab",
+            balcony_slab: "minecraft:smooth_quartz_slab",
+            balcony_rail: "minecraft:iron_bars",
+            awning: "minecraft:smooth_stone_slab",
+            sill_slab: "minecraft:smooth_stone_slab",
+            floor: "minecraft:light_gray_concrete",
+            light: "minecraft:sea_lantern",
+            door_wood: "minecraft:iron_door",
+            chimney: "minecraft:gray_concrete",
+            has_balconies: false,
+            has_sills: false,
+            curtain_wall: true,
+            timber_frame: false,
+            default_roof: "flat",
+            accent_glow: true,
+        },
+        "us_suburb" => ArchitecturalKit {
+            plinth: "minecraft:stone_bricks",
+            pilaster: "minecraft:white_concrete",
+            wall: "minecraft:white_concrete",
+            wall_palette: &[
+                "minecraft:white_concrete",
+                "minecraft:light_blue_terracotta",
+                "minecraft:smooth_sandstone",
+                "minecraft:green_terracotta",
+                "minecraft:yellow_terracotta",
+                "minecraft:light_gray_concrete",
+            ],
+            wall_accent: "minecraft:white_concrete",
+            belt_course: "minecraft:white_concrete",
+            cornice: "minecraft:white_concrete",
+            window: "minecraft:glass",
+            window_tall: "minecraft:light_gray_stained_glass",
+            roof: "minecraft:deepslate_tiles",
+            roof_palette: &[
+                "minecraft:deepslate_tiles",
+                "minecraft:gray_concrete",
+                "minecraft:brown_terracotta",
+                "minecraft:spruce_planks",
+            ],
+            roof_trim: "minecraft:smooth_stone_slab",
+            balcony_slab: "minecraft:oak_slab",
+            balcony_rail: "minecraft:oak_fence",
+            awning: "minecraft:white_concrete",
+            sill_slab: "minecraft:smooth_stone_slab",
+            floor: "minecraft:oak_planks",
+            light: "minecraft:lantern",
+            door_wood: "minecraft:dark_oak_door",
+            chimney: "minecraft:bricks",
+            has_balconies: false,
+            has_sills: true,
+            curtain_wall: false,
+            timber_frame: false,
+            default_roof: "gabled",
+            accent_glow: false,
+        },
+        "me_desert_city" => ArchitecturalKit {
+            plinth: "minecraft:sandstone",
+            pilaster: "minecraft:smooth_sandstone",
+            wall: "minecraft:smooth_sandstone",
+            wall_palette: &[
+                "minecraft:smooth_sandstone",
+                "minecraft:sandstone",
+                "minecraft:calcite",
+                "minecraft:terracotta",
+                "minecraft:yellow_terracotta",
+                "minecraft:orange_terracotta",
+            ],
+            wall_accent: "minecraft:oxidized_copper",
+            belt_course: "minecraft:cut_sandstone",
+            cornice: "minecraft:smooth_sandstone",
+            window: "minecraft:brown_stained_glass",
+            window_tall: "minecraft:cyan_stained_glass",
+            roof: "minecraft:sandstone",
+            roof_palette: &[
+                "minecraft:sandstone",
+                "minecraft:terracotta",
+                "minecraft:oxidized_copper",
+                "minecraft:smooth_sandstone",
+            ],
+            roof_trim: "minecraft:smooth_sandstone_slab",
+            balcony_slab: "minecraft:smooth_sandstone_slab",
+            balcony_rail: "minecraft:iron_bars",
+            awning: "minecraft:orange_terracotta",
+            sill_slab: "minecraft:smooth_sandstone_slab",
+            floor: "minecraft:sandstone",
+            light: "minecraft:ochre_froglight",
+            door_wood: "minecraft:acacia_door",
+            chimney: "minecraft:smooth_sandstone",
+            has_balconies: true,
+            has_sills: true,
+            curtain_wall: false,
+            timber_frame: false,
+            default_roof: "dome",
+            accent_glow: false,
+        },
         "brick_loft" => ArchitecturalKit {
             plinth: "minecraft:deepslate_bricks",
             pilaster: "minecraft:deepslate_bricks",
             wall: "minecraft:bricks",
+            wall_palette: &[
+                "minecraft:bricks",
+                "minecraft:terracotta",
+                "minecraft:red_terracotta",
+                "minecraft:brown_terracotta",
+                "minecraft:mud_bricks",
+            ],
             wall_accent: "minecraft:terracotta",
             belt_course: "minecraft:stone_bricks",
             cornice: "minecraft:deepslate_tiles",
             window: "minecraft:gray_stained_glass",
             window_tall: "minecraft:black_stained_glass",
             roof: "minecraft:deepslate_tiles",
+            roof_palette: &[
+                "minecraft:deepslate_tiles",
+                "minecraft:gray_concrete",
+                "minecraft:polished_blackstone",
+            ],
             roof_trim: "minecraft:deepslate_tile_slab",
             balcony_slab: "minecraft:deepslate_brick_slab",
             balcony_rail: "minecraft:iron_bars",
@@ -148,12 +652,24 @@ fn select_kit(preset: &str, b: &OsmBuilding, area_m2: f64) -> ArchitecturalKit {
             plinth: "minecraft:stone_bricks",
             pilaster: "minecraft:spruce_planks",
             wall: "minecraft:calcite",
+            wall_palette: &[
+                "minecraft:calcite",
+                "minecraft:light_gray_concrete",
+                "minecraft:white_concrete",
+                "minecraft:light_blue_terracotta",
+                "minecraft:spruce_planks",
+            ],
             wall_accent: "minecraft:light_gray_concrete",
             belt_course: "minecraft:spruce_planks",
             cornice: "minecraft:white_concrete",
             window: "minecraft:light_gray_stained_glass",
             window_tall: "minecraft:glass",
             roof: "minecraft:deepslate_tiles",
+            roof_palette: &[
+                "minecraft:deepslate_tiles",
+                "minecraft:gray_concrete",
+                "minecraft:blue_terracotta",
+            ],
             roof_trim: "minecraft:spruce_slab",
             balcony_slab: "minecraft:spruce_slab",
             balcony_rail: "minecraft:spruce_fence",
@@ -170,42 +686,27 @@ fn select_kit(preset: &str, b: &OsmBuilding, area_m2: f64) -> ArchitecturalKit {
             default_roof: "gabled",
             accent_glow: false,
         },
-        "medieval_timber" => ArchitecturalKit {
-            plinth: "minecraft:cobblestone",
-            pilaster: "minecraft:dark_oak_log",
-            wall: "minecraft:white_terracotta",
-            wall_accent: "minecraft:calcite",
-            belt_course: "minecraft:dark_oak_planks",
-            cornice: "minecraft:dark_oak_planks",
-            window: "minecraft:glass",
-            window_tall: "minecraft:yellow_stained_glass",
-            roof: "minecraft:red_terracotta",
-            roof_trim: "minecraft:dark_oak_slab",
-            balcony_slab: "minecraft:dark_oak_slab",
-            balcony_rail: "minecraft:dark_oak_fence",
-            awning: "minecraft:dark_oak_slab",
-            sill_slab: "minecraft:spruce_slab",
-            floor: "minecraft:oak_planks",
-            light: "minecraft:lantern",
-            door_wood: "minecraft:dark_oak_door",
-            chimney: "minecraft:cobblestone",
-            has_balconies: true,
-            has_sills: true,
-            curtain_wall: false,
-            timber_frame: true,
-            default_roof: "gabled",
-            accent_glow: false,
-        },
         "cyber_obsidian" => ArchitecturalKit {
             plinth: "minecraft:polished_blackstone",
             pilaster: "minecraft:black_concrete",
             wall: "minecraft:deepslate_tiles",
+            wall_palette: &[
+                "minecraft:deepslate_tiles",
+                "minecraft:black_concrete",
+                "minecraft:gray_concrete",
+                "minecraft:polished_blackstone",
+            ],
             wall_accent: "minecraft:gray_concrete",
             belt_course: "minecraft:black_concrete",
             cornice: "minecraft:smooth_quartz",
             window: "minecraft:gray_stained_glass",
             window_tall: "minecraft:white_stained_glass",
             roof: "minecraft:black_concrete",
+            roof_palette: &[
+                "minecraft:black_concrete",
+                "minecraft:polished_blackstone",
+                "minecraft:deepslate_tiles",
+            ],
             roof_trim: "minecraft:polished_blackstone_slab",
             balcony_slab: "minecraft:polished_blackstone_slab",
             balcony_rail: "minecraft:iron_bars",
@@ -226,12 +727,23 @@ fn select_kit(preset: &str, b: &OsmBuilding, area_m2: f64) -> ArchitecturalKit {
             plinth: "minecraft:polished_andesite",
             pilaster: "minecraft:stone_bricks",
             wall: "minecraft:white_terracotta",
+            wall_palette: &[
+                "minecraft:white_terracotta",
+                "minecraft:light_gray_concrete",
+                "minecraft:smooth_sandstone",
+                "minecraft:calcite",
+            ],
             wall_accent: "minecraft:light_gray_concrete",
             belt_course: "minecraft:smooth_stone",
             cornice: "minecraft:smooth_stone",
             window: "minecraft:light_gray_stained_glass",
             window_tall: "minecraft:gray_stained_glass",
             roof: "minecraft:deepslate_tiles",
+            roof_palette: &[
+                "minecraft:deepslate_tiles",
+                "minecraft:red_terracotta",
+                "minecraft:gray_concrete",
+            ],
             roof_trim: "minecraft:smooth_stone_slab",
             balcony_slab: "minecraft:smooth_stone_slab",
             balcony_rail: "minecraft:iron_bars",
@@ -520,14 +1032,31 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         };
         let light_id = world.intern_block(kit.light);
 
-        // Wall & Roof respect: 1) palette force override, 2) explicit building preset, 3) OSM tags, 4) kit defaults
+        // Multi-color recoloring & per-building shade variation!
+        let scheme_override = color_scheme_palettes(&cfg.buildings.color_scheme);
+        let wall_choices = scheme_override.map(|(wp, _)| wp).unwrap_or(kit.wall_palette);
+        let roof_choices = scheme_override.map(|(_, rp)| rp).unwrap_or(kit.roof_palette);
+        let wall_pick = if cfg.buildings.color_variation && !wall_choices.is_empty() {
+            wall_choices[(hash2d(b.id as i32, (b.id >> 16) as i32, cfg.seed) as usize) % wall_choices.len()]
+        } else {
+            wall_choices.first().copied().unwrap_or(kit.wall)
+        };
+        let roof_pick = if cfg.buildings.color_variation && !roof_choices.is_empty() {
+            roof_choices[(hash2d((b.id + 17) as i32, (b.id >> 8) as i32, cfg.seed) as usize) % roof_choices.len()]
+        } else {
+            roof_choices.first().copied().unwrap_or(kit.roof)
+        };
+
+        // Wall & Roof priority: 1) palette override, 2) explicit recolor scheme, 3) OSM tags (if enabled), 4) preset multi-color pick
         let wall_name: &str = if cfg.palette.override_osm_materials
             && cfg.palette.wall_block != "auto"
             && !cfg.palette.wall_block.is_empty()
         {
             cfg.palette.wall_block.as_str()
+        } else if scheme_override.is_some() {
+            wall_pick
         } else if custom_preset_forced && !cfg.buildings.use_osm_colors {
-            kit.wall
+            wall_pick
         } else if b.material.is_some() || b.color.is_some() {
             wall_block_from_osm(
                 if cfg.buildings.use_osm_materials { b.material.as_deref() } else { None },
@@ -537,7 +1066,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         } else if cfg.palette.wall_block != "auto" && !cfg.palette.wall_block.is_empty() {
             cfg.palette.wall_block.as_str()
         } else {
-            kit.wall
+            wall_pick
         };
 
         let roof_name: &str = if cfg.palette.override_osm_materials
@@ -545,8 +1074,10 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             && !cfg.palette.roof_block.is_empty()
         {
             cfg.palette.roof_block.as_str()
+        } else if scheme_override.is_some() {
+            roof_pick
         } else if custom_preset_forced && !cfg.buildings.use_osm_colors {
-            kit.roof
+            roof_pick
         } else if b.roof_material.is_some() || b.roof_color.is_some() {
             roof_block_from_osm(
                 if cfg.buildings.use_osm_materials { b.roof_material.as_deref() } else { None },
@@ -556,7 +1087,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         } else if cfg.palette.roof_block != "auto" && !cfg.palette.roof_block.is_empty() {
             cfg.palette.roof_block.as_str()
         } else {
-            kit.roof
+            roof_pick
         };
 
         let wall_id = world.intern_block(wall_name);

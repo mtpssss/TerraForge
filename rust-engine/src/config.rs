@@ -112,11 +112,19 @@ fn default_true() -> bool {
     true
 }
 
+fn default_color_scheme() -> String {
+    "preset_multi".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BuildingSettings {
     pub enabled: bool,
     #[serde(default = "default_building_preset")]
-    pub preset: String, // "auto_osm", "modern_glass", "stalin_classic", "brick_loft", "nordic_panel", "medieval_timber", "cyber_obsidian"
+    pub preset: String,
+    #[serde(default = "default_color_scheme")]
+    pub color_scheme: String, // "preset_multi", "warm_pastel", "cool_nordic", "vibrant_europe", "earth_natural", "monochrome", "random_all"
+    #[serde(default = "default_true")]
+    pub color_variation: bool, // vary wall & roof colors across buildings
     pub height_multiplier: f64,
     pub default_levels: u32,
     pub meters_per_level: f64,

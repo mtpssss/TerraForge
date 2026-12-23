@@ -12,7 +12,11 @@ import {
   FolderOpen,
 } from 'lucide-react';
 import { BlockPaletteSettings, GenerationConfig } from '../types';
-import { BUILDING_PRESETS } from '../lib/presets';
+import {
+  BUILDING_COLOR_SCHEMES,
+  BUILDING_PRESETS,
+  BuildingPresetCategory,
+} from '../lib/presets';
 import { InteractiveGlassCard } from './InteractiveGlassCard';
 import { GlassSlider } from './GlassSlider';
 import { GlassToggle } from './GlassToggle';
@@ -118,6 +122,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onPickFolder,
 }) => {
   const [section, setSection] = useState<SettingsSection>('terrain');
+  const [presetCat, setPresetCat] = useState<BuildingPresetCategory>('all');
 
   const update = <K extends keyof GenerationConfig>(key: K, value: GenerationConfig[K]) => {
     onChange({ ...config, [key]: value });
@@ -284,18 +289,97 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {section === 'buildings' && (
           <div className="space-y-4">
-            {/* Modular Architectural Building Presets */}
-            <div className="space-y-2.5">
-              <div>
-                <h3 className="font-display font-semibold text-[15px] text-ink-primary">
-                  Архитектурные пресеты зданий
-                </h3>
-                <p className="text-[12px] text-ink-muted">
-                  Каждый пресет задаёт набор модулей (цоколь, пилястры, пояски, окна, подоконники, балконы, козырьки, крыша, трубы), из которых собираются дома и небоскрёбы.
-                </p>
+            {/* Modular Architectural Building Presets by Country / City / Village */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <h3 className="font-display font-semibold text-[15px] text-ink-primary">
+                    Стили стран, городов и сёл ({BUILDING_PRESETS.length})
+                  </h3>
+                  <p className="text-[12px] text-ink-muted">
+                    Каждый стиль строится из уникальных модулей и автоматически варьирует оттенки домов.
+                  </p>
+                </div>
+
+                {/* Category filter pills */}
+                <div className="flex items-center gap-1 p-1 rounded-xl glass">
+                  {(
+                    [
+                      { id: 'all', label: 'Все' },
+                      { id: 'city', label: 'Города' },
+                      { id: 'village', label: 'Сёла и деревни' },
+                      { id: 'special', label: 'Особые' },
+                    ] as { id: BuildingPresetCategory; label: string }[]
+                  ).map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setPresetCat(cat.id)}
+                      className={`h-7 px-2.5 rounded-lg text-[11px] font-medium transition-colors ${
+                        presetCat === cat.id
+                          ? 'bg-accent text-ink-inverse'
+                          : 'text-ink-secondary hover:text-ink-primary'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
               </div>
+
+              {/* Recolor & Multi-Color Variation Bar */}
+              <InteractiveGlassCard className="p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[13px] font-semibold text-ink-primary">
+                      Перекраска и вариативность оттенков
+                    </div>
+                    <div className="text-[11px] text-ink-muted">
+                      Мгновенно перекрашивает любой выбранный стиль страны или села, сохраняя архитектуру
+                    </div>
+                  </div>
+                  <div className="w-60">
+                    <GlassToggle
+                      label="Разные цвета домов"
+                      checked={config.buildings.color_variation}
+                      onChange={(c) =>
+                        update('buildings', { ...config.buildings, color_variation: c })
+                      }
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2">
+                  {BUILDING_COLOR_SCHEMES.map((cs) => {
+                    const active = config.buildings.color_scheme === cs.id;
+                    return (
+                      <button
+                        key={cs.id}
+                        type="button"
+                        onClick={() =>
+                          update('buildings', { ...config.buildings, color_scheme: cs.id })
+                        }
+                        className={`rounded-xl p-2 text-left border transition-all active:scale-[0.98] ${
+                          active
+                            ? 'bg-accent text-ink-inverse border-accent shadow-sm'
+                            : 'bg-tertiary/55 border-[var(--color-border-primary)] text-ink-primary hover:border-[var(--glass-border-hover)]'
+                        }`}
+                      >
+                        <div className="h-2.5 w-full rounded overflow-hidden flex mb-1.5 border border-black/15">
+                          {cs.swatches.map((hex, i) => (
+                            <div key={i} className="flex-1 h-full" style={{ backgroundColor: hex }} />
+                          ))}
+                        </div>
+                        <div className="text-[11px] font-medium truncate">{cs.label}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </InteractiveGlassCard>
+
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                {BUILDING_PRESETS.map((bp) => {
+                {BUILDING_PRESETS.filter(
+                  (bp) => presetCat === 'all' || bp.category === presetCat,
+                ).map((bp) => {
                   const active = config.buildings.preset === bp.id;
                   return (
                     <button
@@ -313,7 +397,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           : 'glass border-[var(--color-border-primary)] hover:border-[var(--glass-border-hover)]'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2 mb-2">
+                      <div className="flex items-center justify-between gap-2 mb-1">
                         <span className="font-display font-semibold text-[13px] text-ink-primary truncate">
                           {bp.name}
                         </span>
@@ -327,8 +411,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           {bp.tag}
                         </span>
                       </div>
+                      <div className="text-[10px] font-mono text-ink-muted mb-2">
+                        {bp.region} · {bp.category === 'village' ? 'село / пригород' : bp.category === 'city' ? 'город' : 'универсальный'}
+                      </div>
 
-                      {/* Mini visual facade swatch strip (plinth / pilaster / wall / window / roof) */}
+                      {/* Multi-color swatch strip */}
                       <div className="h-3.5 w-full rounded-md overflow-hidden flex border border-[var(--color-border-primary)] mb-2.5">
                         {bp.swatches.map((hex, i) => (
                           <div

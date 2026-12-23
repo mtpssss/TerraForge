@@ -1,69 +1,213 @@
-import { BoundingBox, BuildingPresetId, GenerationConfig } from '../types';
+import { BoundingBox, BuildingColorScheme, BuildingPresetId, GenerationConfig } from '../types';
+
+export type BuildingPresetCategory = 'all' | 'city' | 'village' | 'special';
 
 export interface BuildingPresetMeta {
   id: BuildingPresetId;
   name: string;
+  region: string;
+  category: Exclude<BuildingPresetCategory, 'all'>;
   tag: string;
   description: string;
   parts: string[];
-  swatches: [string, string, string, string, string]; // plinth, pilaster, wall, window, roof
+  swatches: string[]; // multi-color preview strip (walls + roof + accent)
 }
+
+export const BUILDING_COLOR_SCHEMES: {
+  id: BuildingColorScheme;
+  label: string;
+  sub: string;
+  swatches: string[];
+}[] = [
+  {
+    id: 'preset_multi',
+    label: 'Родные цвета стиля',
+    sub: 'Аутентичная палитра страны/стиля',
+    swatches: ['#d1b2a1', '#ba8523', '#8f3d2e', '#52a284'],
+  },
+  {
+    id: 'warm_pastel',
+    label: 'Тёплая пастель',
+    sub: 'Крем, охра, розовый, терракота',
+    swatches: ['#e8dfd1', '#d8b468', '#c68a82', '#a86246'],
+  },
+  {
+    id: 'cool_nordic',
+    label: 'Холодный север',
+    sub: 'Белый, графит, серо-голубой, сланец',
+    swatches: ['#e4e7ea', '#8b99a8', '#566474', '#34383e'],
+  },
+  {
+    id: 'vibrant_europe',
+    label: 'Яркий квартал',
+    sub: 'Жёлтый, бирюза, синий, красный, белый',
+    swatches: ['#d9b44a', '#5aa5a0', '#4f6ea8', '#b84a3c'],
+  },
+  {
+    id: 'earth_natural',
+    label: 'Природные тона',
+    sub: 'Дерево, камень, кирпич, беж, мох',
+    swatches: ['#8c6a4a', '#7c7b78', '#966153', '#5c6e3b'],
+  },
+  {
+    id: 'monochrome',
+    label: 'Обсидиан / Монохром',
+    sub: 'Чёрный, антрацит, серый, белый',
+    swatches: ['#15161a', '#3a3d45', '#8c9099', '#e6e8ec'],
+  },
+  {
+    id: 'random_all',
+    label: 'Полный микс',
+    sub: 'Разные оттенки для каждого дома',
+    swatches: ['#d96b52', '#52a284', '#5c7db8', '#d9be62'],
+  },
+];
 
 export const BUILDING_PRESETS: BuildingPresetMeta[] = [
   {
     id: 'auto_osm',
     name: 'Адаптивный (по OSM)',
+    region: 'Весь мир',
+    category: 'special',
     tag: 'AUTO',
-    description: 'Сам подбирает архитектурный набор под каждое здание: офисы — стекло, склады — лофт, дома — классика/сканди.',
-    parts: ['Цоколь', 'Пилястры', 'Балконы', 'Карнизы', 'Смесь крыш'],
-    swatches: ['#848685', '#7a797a', '#d1b2a1', '#9a9fa5', '#36383c'],
+    description: 'Сам выбирает стиль под тип и материал каждого здания из OpenStreetMap.',
+    parts: ['Цоколь', 'Пилястры', 'Балконы', 'Карнизы', 'Микс крыш'],
+    swatches: ['#848685', '#d1b2a1', '#966153', '#5a5f66', '#36383c'],
   },
+  // Россия / СНГ
   {
-    id: 'modern_glass',
-    name: 'Бизнес-центр / Небоскрёб',
-    tag: 'MODERN',
-    description: 'Тёмный гранит внизу, панорамное бирюзовое остекление, белые рёбра, светящийся карниз и шпиль с маяком.',
-    parts: ['Чёрный цоколь', 'Стеклянные модули', 'Козырёк', 'LED-корона', 'Антенна'],
-    swatches: ['#2b262d', '#404246', '#d6dadc', '#4d8a98', '#383b40'],
-  },
-  {
-    id: 'stalin_classic',
-    name: 'Классика / Сталинка',
-    tag: 'CLASSIC',
-    description: 'Тёплый фасад, рустованный цоколь, песчаные пилястры, пояски этажей, балконы, медная крыша и дымоходы.',
+    id: 'ru_city_classic',
+    name: 'Россия — Исторический центр',
+    region: 'Россия',
+    category: 'city',
+    tag: 'RU · CITY',
+    description: 'Сталинки и особняки: охра, пудровый, крем, кирпич, рустованный цоколь, балконы, медные и сланцевые крыши.',
     parts: ['Руст', 'Пилястры', 'Пояски', 'Балконы', 'Медная крыша'],
-    swatches: ['#848685', '#e0d6aa', '#d1b2a1', '#5a5f66', '#52a284'],
+    swatches: ['#d1b2a1', '#ba8523', '#a14e4e', '#e0d6aa', '#52a284'],
   },
+  {
+    id: 'ru_city_panel',
+    name: 'Россия — Панельный район',
+    region: 'Россия',
+    category: 'city',
+    tag: 'RU · PANEL',
+    description: 'Разноцветные многоэтажки: белый, бледно-зелёный, розовый, жёлтый, серый бетон с балконами и плоскими крышами.',
+    parts: ['Бетонный цоколь', 'Сетки окон', 'Балконы', 'Парапет', 'Вентблоки'],
+    swatches: ['#d6dadc', '#9da1a4', '#d1b2a1', '#9c9e78', '#3e4248'],
+  },
+  {
+    id: 'ru_village',
+    name: 'Россия — Деревня / Избы',
+    region: 'Россия',
+    category: 'village',
+    tag: 'RU · VILLAGE',
+    description: 'Деревянные срубы из ели/дуба/тёмного дуба, булыжный цоколь, резные наличники, двускатные крыши и печные трубы.',
+    parts: ['Сруб', 'Наличники', 'Козырёк', 'Фонари', 'Печная труба'],
+    swatches: ['#725430', '#a2824e', '#422b14', '#8f3d2e', '#737373'],
+  },
+  // Европа
+  {
+    id: 'eu_city_haussmann',
+    name: 'Европа — Париж / Прага / Вена',
+    region: 'Европа',
+    category: 'city',
+    tag: 'EU · CITY',
+    description: 'Светлый камень, крем, пудровый, кованые балконы, высокие окна, сланцевые и терракотовые мансарды.',
+    parts: ['Каменный цоколь', 'Франц. балконы', 'Карниз', 'Мансарда', 'Трубы'],
+    swatches: ['#dfe0dc', '#d8cba4', '#d1b2a1', '#5a5f66', '#363638'],
+  },
+  {
+    id: 'eu_village_alpine',
+    name: 'Европа — Альпийская деревня',
+    region: 'Европа',
+    category: 'village',
+    tag: 'EU · ALPINE',
+    description: 'Шале с каменным низом, тёплым деревом и фахверком наверху, широкими двускатными крышами и дымоходами.',
+    parts: ['Каменный низ', 'Балки', 'Балконы', 'Фонари', 'Скат крыши'],
+    swatches: ['#7a797a', '#725430', '#dfe0dc', '#422b14', '#8f3d2e'],
+  },
+  {
+    id: 'eu_mediterranean',
+    name: 'Средиземноморье — Италия / Греция',
+    region: 'Юг Европы',
+    category: 'village',
+    tag: 'MEDIT',
+    description: 'Белоснежные, солнечно-жёлтые, терракотовые и охристые домики с красной черепицей и тёплым светом.',
+    parts: ['Штукатурка', 'Подоконники', 'Балконы', 'Черепица', 'Тёплый свет'],
+    swatches: ['#eceef0', '#c89b3c', '#a15325', '#a14e4e', '#8f3d2e'],
+  },
+  // Япония / Азия
+  {
+    id: 'jp_city_modern',
+    name: 'Япония — Токио / Мегаполис',
+    region: 'Япония',
+    category: 'city',
+    tag: 'JP · CITY',
+    description: 'Светло-серые, белые, графитовые и бирюзовые башни, узкие балконы, LED-карнизы, террасы и антенны.',
+    parts: ['Чёрный низ', 'Панорама', 'LED-корона', 'Терраса', 'Мачта'],
+    swatches: ['#d6dadc', '#8e9296', '#383b40', '#4d8a98', '#202226'],
+  },
+  {
+    id: 'jp_village',
+    name: 'Япония — Село / Мачия',
+    region: 'Япония',
+    category: 'village',
+    tag: 'JP · VILLAGE',
+    description: 'Тёмное дерево, светлые панели, сланцевые покатые крыши, фонари и строгие деревянные балконы.',
+    parts: ['Тёмный брус', 'Сёдзи-окна', 'Фонари', 'Козырёк', 'Сланцевая крыша'],
+    swatches: ['#422b14', '#dfe0dc', '#5c4028', '#d8cf84', '#2d2d30'],
+  },
+  // США / Америка
+  {
+    id: 'us_city_downtown',
+    name: 'США — Даунтаун / Небоскрёбы',
+    region: 'США',
+    category: 'city',
+    tag: 'US · CITY',
+    description: 'Стеклянные башни, арт-деко терракота, тёмный кирпич, светящиеся короны и шпили.',
+    parts: ['Гранитный лобби', 'Пилоны', 'Стекло', 'Корона', 'Шпиль'],
+    swatches: ['#383b40', '#966153', '#4d8a98', '#d6dadc', '#1f2024'],
+  },
+  {
+    id: 'us_suburb',
+    name: 'США — Пригород / Коттеджи',
+    region: 'США',
+    category: 'village',
+    tag: 'US · SUBURB',
+    description: 'Пастельный сайдинг (белый, голубой, бежевый, шалфей, жёлтый), крыльцо с козырьком, двускатные крыши и трубы.',
+    parts: ['Сайдинг', 'Крыльцо', 'Подоконники', 'Дымоход', 'Двускатка'],
+    swatches: ['#e8eaed', '#716c89', '#d8cba4', '#768f68', '#363638'],
+  },
+  // Восток
+  {
+    id: 'me_desert_city',
+    name: 'Восток — Песчаник / Купола',
+    region: 'Восток',
+    category: 'city',
+    tag: 'ME · DESERT',
+    description: 'Гладкий песчаник, охра, терракота, белый кальцит, бирюзовые акценты, парапеты и купольные крыши.',
+    parts: ['Песчаная база', 'Узоры', 'Купола', 'Парапет', 'Тёплый свет'],
+    swatches: ['#d8cb9b', '#e0d6aa', '#985e43', '#52a284', '#ba8523'],
+  },
+  // Универсальные стили
   {
     id: 'brick_loft',
     name: 'Кирпичный лофт',
+    region: 'Индустриальный',
+    category: 'special',
     tag: 'LOFT',
-    description: 'Сланцевые колонны, тёплая кирпичная кладка, высокие тёмные окна, террасы на крыше и кирпичные трубы.',
+    description: 'Сланцевые колонны, разнородная кирпичная кладка, высокие тёмные окна, террасы на крыше и трубы.',
     parts: ['Сланцевый цоколь', 'Кладка', 'Кованые балконы', 'Терраса', 'Трубы'],
-    swatches: ['#464648', '#464648', '#966153', '#383a3f', '#363638'],
-  },
-  {
-    id: 'nordic_panel',
-    name: 'Скандинавский квартал',
-    tag: 'NORDIC',
-    description: 'Светлый кальцит, тёплые еловые пилястры и балконы, подоконники и строгие двускатные крыши.',
-    parts: ['Каменная база', 'Еловые вставки', 'Подоконники', 'Балконы', 'Скаты'],
-    swatches: ['#7a797a', '#725430', '#dfe0dc', '#a4aab0', '#363638'],
-  },
-  {
-    id: 'medieval_timber',
-    name: 'Фахверк / Средневековье',
-    tag: 'TIMBER',
-    description: 'Булыжный первый этаж, балки тёмного дуба по фасаду, светлая штукатурка, черепица, фонари и дымоход.',
-    parts: ['Булыжная база', 'Балки', 'Козырёк', 'Фонари', 'Черепица'],
-    swatches: ['#737373', '#422b14', '#d1b2a1', '#d8cf84', '#8f3d2e'],
+    swatches: ['#464648', '#966153', '#985e43', '#383a3f', '#363638'],
   },
   {
     id: 'cyber_obsidian',
     name: 'Обсидиановый брутализм',
+    region: 'Футуризм',
+    category: 'special',
     tag: 'OBSIDIAN',
     description: 'Монолитный чернит, сланцевая плитка, белые световые рёбра, кварцевая кромка и башенный маяк.',
-    parts: ['Монолит', 'Чёрные пилоны', 'Светящиеся полосы', 'Кварц', 'Маяк'],
+    parts: ['Монолит', 'Чёрные пилоны', 'LED-полосы', 'Кварц', 'Маяк'],
     swatches: ['#1d1c22', '#14151a', '#36363a', '#e8edf2', '#18191e'],
   },
 ];
@@ -98,6 +242,8 @@ export const DEFAULT_CONFIG: GenerationConfig = {
   buildings: {
     enabled: true,
     preset: 'auto_osm',
+    color_scheme: 'preset_multi',
+    color_variation: true,
     height_multiplier: 1.0,
     default_levels: 4,
     meters_per_level: 3.4,
