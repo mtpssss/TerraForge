@@ -222,6 +222,19 @@ fn run(config_path: &Path) -> Result<(), String> {
     // Build Minecraft VoxelWorld
     let mut world = VoxelWorld::new(geo.width, geo.length);
 
+    // Apply user's block exclusion filter (smartly remaps excluded blocks globally!)
+    if !cfg.palette.excluded_blocks.is_empty() {
+        world.set_excluded_blocks(&cfg.palette.excluded_blocks);
+        emit_progress(
+            "init",
+            59.0,
+            &format!(
+                "Block filter active: {} block(s) excluded.",
+                cfg.palette.excluded_blocks.len()
+            ),
+        );
+    }
+
     // Optional exact cutout polygon mask (district / circle / freehand lasso)
     if let Some(ref poly_latlon) = cfg.clip_polygon {
         if poly_latlon.len() >= 3 {

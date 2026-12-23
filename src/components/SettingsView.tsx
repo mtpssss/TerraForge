@@ -49,7 +49,7 @@ const SECTIONS: { id: SettingsSection; label: string; icon: React.ElementType }[
   { id: 'sources', label: 'Источники и экспорт', icon: Database },
 ];
 
-const PALETTE_PRESETS: { name: string; sub: string; palette: BlockPaletteSettings }[] = [
+const PALETTE_PRESETS: { name: string; sub: string; palette: Omit<BlockPaletteSettings, 'excluded_blocks'> }[] = [
   {
     name: 'Реалистичный город',
     sub: 'Авто OSM + бетон и стекло',
@@ -888,7 +888,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <button
                   key={p.name}
                   type="button"
-                  onClick={() => update('palette', p.palette)}
+                  onClick={() =>
+                    update('palette', {
+                      ...p.palette,
+                      excluded_blocks: config.palette.excluded_blocks,
+                    })
+                  }
                   className="glass rounded-2xl p-3.5 text-left hover:border-[var(--glass-border-hover)] transition-colors active:scale-[0.99]"
                 >
                   <div className="text-[13px] font-semibold text-ink-primary">{p.name}</div>

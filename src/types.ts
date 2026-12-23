@@ -60,6 +60,7 @@ export interface BlockPaletteSettings {
   plinth_block: string;
   floor_block: string;
   default_roof_style: 'auto' | 'gabled' | 'hipped' | 'flat' | 'dome';
+  excluded_blocks: string[];
 }
 
 export interface GenerationConfig {
@@ -209,7 +210,7 @@ export interface EngineEvent {
 }
 
 export type ThemeMode = 'system' | 'dark' | 'light';
-export type NavTab = 'map' | 'settings' | 'presets' | 'preview';
+export type NavTab = 'map' | 'settings' | 'blocks' | 'presets' | 'preview';
 
 export interface AppInfo {
   defaultOutputDir: string;

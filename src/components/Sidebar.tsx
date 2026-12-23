@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import {
   Map,
   SlidersHorizontal,
+  Grid3x3,
   Compass,
   Box,
   PanelLeftClose,
@@ -29,6 +30,7 @@ interface SidebarProps {
 const NAV_ITEMS: { id: NavTab; label: string; sub: string; icon: React.ElementType }[] = [
   { id: 'map', label: 'Карта мира', sub: 'Выбор области', icon: Map },
   { id: 'settings', label: 'Настройки', sub: 'Детализация', icon: SlidersHorizontal },
+  { id: 'blocks', label: 'Блоки', sub: 'Фильтр палитры', icon: Grid3x3 },
   { id: 'presets', label: 'Локации', sub: 'Готовые места', icon: Compass },
   { id: 'preview', label: 'Превью', sub: 'Результат', icon: Box },
 ];

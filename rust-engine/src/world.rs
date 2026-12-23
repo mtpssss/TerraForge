@@ -24,6 +24,8 @@ pub struct VoxelWorld {
     pub sections: HashMap<(i32, i32, i32), Box<[u16; 4096]>>,
     /// Optional exact cutout mask (width * length); when Some, writes outside are ignored
     pub clip_mask: Option<Vec<bool>>,
+    /// Global block exclusions -> smart replacement base block ID
+    pub excluded_map: HashMap<String, String>,
     pub placed_blocks: u64,
 }
 
@@ -45,7 +47,97 @@ impl VoxelWorld {
             biomes: vec![0; width * length],
             sections: HashMap::new(),
             clip_mask: None,
+            excluded_map: HashMap::new(),
             placed_blocks: 0,
+        }
+    }
+
+    /// Smart fallback block when a user explicitly excludes a block ID in the Blocks tab.
+    fn fallback_for_excluded(base: &str) -> &'static str {
+        match base {
+            // Nature / decorative flora -> simply skip (air)
+            "minecraft:short_grass"
+            | "minecraft:fern"
+            | "minecraft:poppy"
+            | "minecraft:dandelion"
+            | "minecraft:cornflower"
+            | "minecraft:oxeye_daisy"
+            | "minecraft:seagrass"
+            | "minecraft:lily_pad"
+            | "minecraft:wheat"
+            | "minecraft:lantern"
+            | "minecraft:lightning_rod" => "minecraft:air",
+            // Terrain & snow
+            "minecraft:snow_block" | "minecraft:moss_block" | "minecraft:podzol" | "minecraft:coarse_dirt" => "minecraft:grass_block",
+            "minecraft:mud" | "minecraft:farmland" => "minecraft:dirt",
+            "minecraft:red_sand" => "minecraft:sand",
+            "minecraft:clay" => "minecraft:gravel",
+            "minecraft:andesite" | "minecraft:diorite" | "minecraft:granite" | "minecraft:tuff" | "minecraft:deepslate" => "minecraft:stone",
+            "minecraft:polished_andesite" => "minecraft:smooth_stone",
+            // Leaves -> oak_leaves (or air if oak_leaves also excluded)
+            "minecraft:birch_leaves" | "minecraft:spruce_leaves" | "minecraft:dark_oak_leaves"
+            | "minecraft:cherry_leaves" | "minecraft:acacia_leaves" | "minecraft:azalea_leaves" => "minecraft:oak_leaves",
+            "minecraft:oak_leaves" => "minecraft:air",
+            // Wood & logs
+            "minecraft:cherry_log" | "minecraft:stripped_spruce_log" | "minecraft:spruce_log" | "minecraft:dark_oak_log" => "minecraft:oak_log",
+            "minecraft:spruce_planks" | "minecraft:birch_planks" | "minecraft:dark_oak_planks" | "minecraft:acacia_planks" => "minecraft:oak_planks",
+            // Copper & roofs
+            "minecraft:oxidized_copper" | "minecraft:weathered_copper" | "minecraft:copper_block" => "minecraft:deepslate_tiles",
+            "minecraft:deepslate_tiles" => "minecraft:gray_concrete",
+            // Terracotta -> neutral wall/concrete
+            "minecraft:pink_terracotta" | "minecraft:yellow_terracotta" | "minecraft:orange_terracotta"
+            | "minecraft:light_blue_terracotta" | "minecraft:green_terracotta" | "minecraft:blue_terracotta" => "minecraft:white_terracotta",
+            "minecraft:red_terracotta" | "minecraft:brown_terracotta" | "minecraft:terracotta" => "minecraft:bricks",
+            "minecraft:cyan_terracotta" | "minecraft:gray_terracotta" => "minecraft:gray_concrete",
+            "minecraft:white_terracotta" => "minecraft:light_gray_concrete",
+            // Glass & lights
+            "minecraft:light_gray_stained_glass" | "minecraft:gray_stained_glass" | "minecraft:black_stained_glass"
+            | "minecraft:white_stained_glass" | "minecraft:cyan_stained_glass" | "minecraft:light_blue_stained_glass"
+            | "minecraft:yellow_stained_glass" | "minecraft:brown_stained_glass" => "minecraft:glass",
+            "minecraft:ochre_froglight" | "minecraft:sea_lantern" => "minecraft:glowstone",
+            "minecraft:glowstone" => "minecraft:air",
+            // Masonry & walls
+            "minecraft:mud_bricks" | "minecraft:bricks" => "minecraft:stone_bricks",
+            "minecraft:deepslate_bricks" | "minecraft:chiseled_stone_bricks" => "minecraft:stone_bricks",
+            "minecraft:calcite" | "minecraft:smooth_quartz" | "minecraft:quartz_block" => "minecraft:white_concrete",
+            "minecraft:sandstone" | "minecraft:cut_sandstone" | "minecraft:smooth_sandstone" => "minecraft:white_concrete",
+            "minecraft:polished_blackstone" | "minecraft:black_concrete" => "minecraft:gray_concrete",
+            "minecraft:blue_concrete" | "minecraft:lime_concrete" | "minecraft:yellow_concrete" => "minecraft:white_concrete",
+            // Water / rails / misc
+            "minecraft:water" => "minecraft:air",
+            "minecraft:bedrock" => "minecraft:deepslate",
+            "minecraft:grass_block" => "minecraft:dirt",
+            "minecraft:dirt" => "minecraft:stone",
+            "minecraft:sand" => "minecraft:gravel",
+            "minecraft:gravel" => "minecraft:stone",
+            "minecraft:rail" | "minecraft:iron_bars" | "minecraft:oak_fence" | "minecraft:spruce_fence"
+            | "minecraft:dark_oak_fence" | "minecraft:stone_brick_wall" | "minecraft:polished_andesite_wall"
+            | "minecraft:cauldron" | "minecraft:oak_stairs" => "minecraft:air",
+            _ if base.ends_with("_slab") => "minecraft:air",
+            _ if base.ends_with("_door") => "minecraft:air",
+            _ => "minecraft:stone",
+        }
+    }
+
+    pub fn set_excluded_blocks(&mut self, excluded: &[String]) {
+        self.excluded_map.clear();
+        if excluded.is_empty() {
+            return;
+        }
+        let blocked: std::collections::HashSet<&str> = excluded.iter().map(|s| s.as_str()).collect();
+        for b in excluded {
+            // Walk fallback chain (up to 6 hops) until we reach an allowed block or air
+            let mut cur = Self::fallback_for_excluded(b.as_str());
+            for _ in 0..6 {
+                if cur == "minecraft:air" || !blocked.contains(cur) {
+                    break;
+                }
+                cur = Self::fallback_for_excluded(cur);
+            }
+            if cur != "minecraft:air" && blocked.contains(cur) {
+                cur = "minecraft:air";
+            }
+            self.excluded_map.insert(b.clone(), cur.to_string());
         }
     }
 
@@ -76,12 +168,39 @@ impl VoxelWorld {
     }
 
     pub fn intern_block(&mut self, block: &str) -> u16 {
-        if let Some(&id) = self.palette_map.get(block) {
+        let resolved_owned;
+        let effective = if !self.excluded_map.is_empty() {
+            let base = block.split('[').next().unwrap_or(block);
+            if let Some(rep) = self.excluded_map.get(base) {
+                if rep == "minecraft:air" {
+                    return 0;
+                }
+                // Preserve compatible properties (e.g. persistent=true on leaves, facing/half on doors)
+                if let Some(idx) = block.find('[') {
+                    let props = &block[idx..];
+                    if (base.ends_with("_leaves") && rep.ends_with("_leaves"))
+                        || (base.ends_with("_door") && rep.ends_with("_door"))
+                    {
+                        resolved_owned = format!("{rep}{props}");
+                        resolved_owned.as_str()
+                    } else {
+                        rep.as_str()
+                    }
+                } else {
+                    rep.as_str()
+                }
+            } else {
+                block
+            }
+        } else {
+            block
+        };
+        if let Some(&id) = self.palette_map.get(effective) {
             return id;
         }
         let id = self.palette.len() as u16;
-        self.palette.push(block.to_string());
-        self.palette_map.insert(block.to_string(), id);
+        self.palette.push(effective.to_string());
+        self.palette_map.insert(effective.to_string(), id);
         id
     }
 

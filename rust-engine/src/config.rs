@@ -63,6 +63,8 @@ pub struct BlockPaletteSettings {
     pub floor_block: String,
     #[serde(default = "default_roof_style")]
     pub default_roof_style: String, // "auto", "gabled", "hipped", "flat", "dome"
+    #[serde(default)]
+    pub excluded_blocks: Vec<String>, // blocks excluded by user (smartly remapped to fallbacks)
 }
 
 fn default_auto() -> String { "auto".to_string() }
@@ -86,6 +88,7 @@ impl Default for BlockPaletteSettings {
             plinth_block: default_plinth_block(),
             floor_block: default_floor_block(),
             default_roof_style: default_roof_style(),
+            excluded_blocks: Vec::new(),
         }
     }
 }

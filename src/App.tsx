@@ -13,6 +13,7 @@ import { TitleBar } from './components/TitleBar';
 import { Sidebar } from './components/Sidebar';
 import { MapView } from './components/MapView';
 import { SettingsView } from './components/SettingsView';
+import { BlocksView } from './components/BlocksView';
 import { PresetsView } from './components/PresetsView';
 import { PreviewView } from './components/PreviewView';
 import { ExportModal } from './components/ExportModal';
@@ -179,6 +180,17 @@ export const App: React.FC = () => {
               config={config}
               onChange={setConfig}
               onPickFolder={handlePickFolder}
+            />
+          )}
+          {activeTab === 'blocks' && (
+            <BlocksView
+              excludedBlocks={config.palette.excluded_blocks}
+              onChange={(excluded_blocks) =>
+                setConfig((prev) => ({
+                  ...prev,
+                  palette: { ...prev.palette, excluded_blocks },
+                }))
+              }
             />
           )}
           {activeTab === 'presets' && <PresetsView onApply={handleApplyPreset} />}

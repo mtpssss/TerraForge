@@ -345,6 +345,7 @@ export const DEFAULT_CONFIG: GenerationConfig = {
     plinth_block: 'minecraft:polished_andesite',
     floor_block: 'minecraft:oak_planks',
     default_roof_style: 'auto',
+    excluded_blocks: [],
   },
 };
 
