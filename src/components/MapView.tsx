@@ -16,8 +16,9 @@ import {
   X,
   Check,
   Trash2,
+  BookmarkPlus,
 } from 'lucide-react';
-import { BoundingBox, SelectionMode } from '../types';
+import { BoundingBox, MapViewState, SelectionMode, TileLayerId } from '../types';
 import { GlassDropdown } from './GlassDropdown';
 import { RollingNumber } from './RollingNumber';
 import { estimateAreaBlocks } from '../lib/presets';
@@ -45,6 +46,13 @@ interface MapViewProps {
   scaleMetersPerBlock: number;
   worldName: string;
   onWorldNameChange: (name: string) => void;
+  layer: TileLayerId;
+  onLayerChange: (layer: TileLayerId) => void;
+  mapView: MapViewState | null;
+  onMapViewChange: (view: MapViewState) => void;
+  selectionMode: SelectionMode;
+  onSelectionModeChange: (mode: SelectionMode) => void;
+  onQuickSaveLocation: () => void;
 }
 
 function bboxFromPolygon(poly: [number, number][]): BoundingBox {
@@ -106,8 +114,6 @@ function extractGeoJsonOuterRing(geojson?: { type: string; coordinates: unknown 
   }
   return pts.length >= 3 ? pts : null;
 }
-
-type TileLayerId = 'osm' | '2gis' | 'google-hybrid' | 'google-road' | 'satellite' | 'dark' | 'topo';
 
 const TILE_URLS: Record<
   TileLayerId,
@@ -171,24 +177,32 @@ export const MapView: React.FC<MapViewProps> = ({
   scaleMetersPerBlock,
   worldName,
   onWorldNameChange,
+  layer,
+  onLayerChange,
+  mapView,
+  onMapViewChange,
+  selectionMode,
+  onSelectionModeChange,
+  onQuickSaveLocation,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const tileRef = useRef<L.TileLayer | null>(null);
   const shapeGroupRef = useRef<L.LayerGroup | null>(null);
-  const modeRef = useRef<SelectionMode>('rect');
+  const modeRef = useRef<SelectionMode>(selectionMode);
   const activeToolRef = useRef(false);
   const dragStartRef = useRef<L.LatLng | null>(null);
   const draftPolyRef = useRef<[number, number][]>([]);
-  const layerRef = useRef<TileLayerId>('osm');
+  const layerRef = useRef<TileLayerId>(layer);
   const onSelectionChangeRef = useRef(onSelectionChange);
   onSelectionChangeRef.current = onSelectionChange;
   const onWorldNameChangeRef = useRef(onWorldNameChange);
   onWorldNameChangeRef.current = onWorldNameChange;
+  const onMapViewChangeRef = useRef(onMapViewChange);
+  onMapViewChangeRef.current = onMapViewChange;
 
-  const [layer, setLayer] = useState<TileLayerId>('osm');
-  const [selectionMode, setSelectionMode] = useState<SelectionMode>('rect');
   const [drawActive, setDrawActive] = useState(false);
+  const [savedToast, setSavedToast] = useState(false);
   const [draftCount, setDraftCount] = useState(0);
   const [zoneLoading, setZoneLoading] = useState(false);
   const [zoneHint, setZoneHint] = useState<string | null>(null);
@@ -411,12 +425,23 @@ export const MapView: React.FC<MapViewProps> = ({
     if (!mapContainerRef.current || mapRef.current) return;
 
     const map = L.map(mapContainerRef.current, {
-      center: [(bbox.south + bbox.north) * 0.5, (bbox.west + bbox.east) * 0.5],
-      zoom: 15,
+      center: mapView
+        ? [mapView.lat, mapView.lon]
+        : [(bbox.south + bbox.north) * 0.5, (bbox.west + bbox.east) * 0.5],
+      zoom: mapView ? mapView.zoom : 15,
       zoomControl: false,
       doubleClickZoom: true,
     });
     L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+    map.on('moveend', () => {
+      const c = map.getCenter();
+      onMapViewChangeRef.current({
+        lat: Number(c.lat.toFixed(6)),
+        lon: Number(c.lng.toFixed(6)),
+        zoom: map.getZoom(),
+      });
+    });
 
     const tile = L.tileLayer(TILE_URLS[layer].url, {
       attribution: TILE_URLS[layer].attribution,
@@ -759,7 +784,7 @@ export const MapView: React.FC<MapViewProps> = ({
   };
 
   const activateMode = (m: SelectionMode) => {
-    setSelectionMode(m);
+    onSelectionModeChange(m);
     setZoneHint(
       m === 'zone'
         ? 'Кликните на район, парк, остров или квартал на карте'
@@ -920,7 +945,7 @@ export const MapView: React.FC<MapViewProps> = ({
 
         <GlassDropdown
           value={layer}
-          onChange={setLayer}
+          onChange={onLayerChange}
           options={[
             { value: 'osm', label: 'OSM Live', sub: 'OpenStreetMap (обновляется)' },
             { value: '2gis', label: '2GIS Карта', sub: 'Детальные здания и адреса' },
@@ -959,6 +984,23 @@ export const MapView: React.FC<MapViewProps> = ({
           className="h-10 w-10 rounded-xl glass flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:border-[var(--glass-border-hover)] transition-colors active:scale-[0.98]"
         >
           <LocateFixed size={16} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            onQuickSaveLocation();
+            setSavedToast(true);
+            window.setTimeout(() => setSavedToast(false), 1400);
+          }}
+          title="Сохранить текущее место в «Локации»"
+          className={`h-10 w-10 rounded-xl flex items-center justify-center transition-colors active:scale-[0.98] ${
+            savedToast
+              ? 'btn-primary'
+              : 'glass text-ink-secondary hover:text-ink-primary hover:border-[var(--glass-border-hover)]'
+          }`}
+        >
+          {savedToast ? <Check size={15} /> : <BookmarkPlus size={16} />}
         </button>
 
         <button

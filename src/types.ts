@@ -211,6 +211,27 @@ export interface EngineEvent {
 
 export type ThemeMode = 'system' | 'dark' | 'light';
 export type NavTab = 'map' | 'settings' | 'blocks' | 'presets' | 'preview';
+export type TileLayerId = 'osm' | '2gis' | 'google-hybrid' | 'google-road' | 'satellite' | 'dark' | 'topo';
+
+export interface MapViewState {
+  lat: number;
+  lon: number;
+  zoom: number;
+}
+
+export interface SavedLocation {
+  id: string;
+  name: string;
+  note: string;
+  tag: string;
+  createdAt: number;
+  bbox: BoundingBox;
+  clipPolygon: [number, number][] | null;
+  scale: number;
+  preset: BuildingPresetId;
+  colorScheme: BuildingColorScheme;
+  mcVersion: McVersion;
+}
 
 export interface AppInfo {
   defaultOutputDir: string;
