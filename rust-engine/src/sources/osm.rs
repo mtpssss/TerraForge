@@ -1,0 +1,461 @@
+use crate::config::BoundingBox;
+use crate::geo::GeoTransform;
+use reqwest::blocking::Client;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+#[derive(Debug, Clone)]
+pub struct OsmBuilding {
+    pub id: u64,
+    pub polygon: Vec<(f64, f64)>, // (x, z) in block coords
+    pub height_m: f64,
+    pub levels: u32,
+    pub roof_levels: u32,
+    pub min_height_m: f64,
+    pub min_level: u32,
+    pub material: Option<String>,
+    pub color: Option<String>,
+    pub roof_shape: String,
+    pub has_explicit_roof_shape: bool,
+    pub roof_color: Option<String>,
+    pub roof_material: Option<String>,
+    pub roof_height_m: f64,
+    pub building_type: String,
+    pub building_use: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OsmRoad {
+    pub points: Vec<(f64, f64)>,
+    pub highway_type: String,
+    pub width_m: f64,
+    pub is_bridge: bool,
+    pub is_tunnel: bool,
+    pub surface: Option<String>,
+    pub lanes: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OsmRailway {
+    pub points: Vec<(f64, f64)>,
+    pub rail_type: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct OsmWaterPoly {
+    pub polygon: Vec<(f64, f64)>,
+    pub water_type: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct OsmWaterway {
+    pub points: Vec<(f64, f64)>,
+    pub width_m: f64,
+    pub waterway_type: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct OsmLanduse {
+    pub polygon: Vec<(f64, f64)>,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct OsmBarrier {
+    pub points: Vec<(f64, f64)>,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct OsmNodeFeature {
+    pub x: f64,
+    pub z: f64,
+    pub kind: String,
+    pub leaf_type: Option<String>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct OsmData {
+    pub buildings: Vec<OsmBuilding>,
+    pub roads: Vec<OsmRoad>,
+    pub railways: Vec<OsmRailway>,
+    pub water_polys: Vec<OsmWaterPoly>,
+    pub waterways: Vec<OsmWaterway>,
+    pub landuses: Vec<OsmLanduse>,
+    pub barriers: Vec<OsmBarrier>,
+    pub nodes: Vec<OsmNodeFeature>,
+}
+
+fn parse_number(s: &str) -> Option<f64> {
+    let normalized = s.trim().replace(',', ".");
+    let cleaned: String = normalized
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+        .collect();
+    cleaned.parse::<f64>().ok()
+}
+
+/// Parse OSM height tags with units: "18 m", "45 ft", "32'6\"", "14,5"
+fn parse_height_meters(s: &str) -> Option<f64> {
+    let lower = s.trim().to_lowercase().replace(',', ".");
+    if let Some((ft_part, rest)) = lower.split_once('\'') {
+        let feet = ft_part.trim().parse::<f64>().ok()?;
+        let inches = rest
+            .trim()
+            .trim_end_matches('"')
+            .parse::<f64>()
+            .unwrap_or(0.0);
+        return Some((feet * 0.3048) + (inches * 0.0254));
+    }
+    let val = parse_number(&lower)?;
+    if lower.contains("ft") || lower.contains("feet") {
+        Some(val * 0.3048)
+    } else if lower.contains("cm") {
+        Some(val * 0.01)
+    } else {
+        Some(val)
+    }
+}
+
+fn road_width_default(hw: &str) -> f64 {
+    match hw {
+        "motorway" => 14.0,
+        "trunk" => 11.5,
+        "primary" => 9.5,
+        "secondary" => 8.0,
+        "tertiary" => 6.8,
+        "residential" | "living_street" | "unclassified" => 5.5,
+        "service" => 4.0,
+        "pedestrian" => 5.0,
+        "cycleway" => 2.5,
+        "footway" | "path" | "steps" => 2.0,
+        "track" => 3.2,
+        _ => 4.5,
+    }
+}
+
+pub fn fetch_osm_data(
+    client: &Client,
+    bbox: &BoundingBox,
+    geo: &GeoTransform,
+    cache_dir: Option<&Path>,
+) -> Result<OsmData, String> {
+    let query = format!(
+        "[out:json][timeout:45];\
+        (\
+          way[\"building\"]({s},{w},{n},{e});\
+          way[\"highway\"]({s},{w},{n},{e});\
+          way[\"railway\"]({s},{w},{n},{e});\
+          way[\"natural\"=\"water\"]({s},{w},{n},{e});\
+          way[\"waterway\"]({s},{w},{n},{e});\
+          way[\"landuse\"]({s},{w},{n},{e});\
+          way[\"leisure\"]({s},{w},{n},{e});\
+          way[\"natural\"~\"wood|scrub|grassland|sand|beach|bare_rock|wetland|tree_row\"]({s},{w},{n},{e});\
+          way[\"amenity\"~\"parking|fountain|marketplace\"]({s},{w},{n},{e});\
+          way[\"barrier\"~\"fence|wall|hedge|retaining_wall\"]({s},{w},{n},{e});\
+          node[\"natural\"=\"tree\"]({s},{w},{n},{e});\
+          node[\"highway\"~\"street_lamp|traffic_signals\"]({s},{w},{n},{e});\
+          node[\"amenity\"~\"bench|fountain|waste_basket\"]({s},{w},{n},{e});\
+          node[\"historic\"~\"monument|memorial\"]({s},{w},{n},{e});\
+          node[\"power\"~\"tower|pole\"]({s},{w},{n},{e});\
+          node[\"barrier\"=\"bollard\"]({s},{w},{n},{e});\
+        );\
+        out body; >; out skel qt;",
+        s = bbox.south,
+        w = bbox.west,
+        n = bbox.north,
+        e = bbox.east
+    );
+
+    let cache_key = format!(
+        "osm_{:.4}_{:.4}_{:.4}_{:.4}.json",
+        bbox.south, bbox.west, bbox.north, bbox.east
+    );
+    let cache_path = cache_dir.map(|d| d.join(cache_key));
+
+    let raw_json = if let Some(ref p) = cache_path {
+        if p.exists() {
+            fs::read_to_string(p).ok()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let json_text = match raw_json {
+        Some(t) => t,
+        None => {
+            let endpoints = [
+                "https://overpass-api.de/api/interpreter",
+                "https://overpass.kumi.systems/api/interpreter",
+            ];
+            let mut last_err = String::new();
+            let mut got = None;
+            for ep in endpoints {
+                match client.post(ep).form(&[("data", query.as_str())]).send() {
+                    Ok(resp) if resp.status().is_success() => {
+                        if let Ok(text) = resp.text() {
+                            got = Some(text);
+                            break;
+                        }
+                    }
+                    Ok(resp) => {
+                        last_err = format!("{ep} returned HTTP {}", resp.status());
+                    }
+                    Err(e) => {
+                        last_err = format!("{ep} error: {e}");
+                    }
+                }
+            }
+            let text = got.ok_or_else(|| format!("All Overpass endpoints failed: {last_err}"))?;
+            if let Some(ref p) = cache_path {
+                if let Some(parent) = p.parent() {
+                    fs::create_dir_all(parent).ok();
+                }
+                fs::write(p, &text).ok();
+            }
+            text
+        }
+    };
+
+    parse_overpass_json(&json_text, geo)
+}
+
+fn parse_overpass_json(text: &str, geo: &GeoTransform) -> Result<OsmData, String> {
+    let val: Value = serde_json::from_str(text).map_err(|e| format!("Invalid Overpass JSON: {e}"))?;
+    let elements = val
+        .get("elements")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "Overpass response missing 'elements'".to_string())?;
+
+    let mut node_coords: HashMap<u64, (f64, f64)> = HashMap::new();
+    let mut data = OsmData::default();
+
+    // First pass: index node coordinates & extract tagged point features
+    for el in elements {
+        if el.get("type").and_then(|v| v.as_str()) != Some("node") {
+            continue;
+        }
+        let id = match el.get("id").and_then(|v| v.as_u64()) {
+            Some(i) => i,
+            None => continue,
+        };
+        let lat = match el.get("lat").and_then(|v| v.as_f64()) {
+            Some(v) => v,
+            None => continue,
+        };
+        let lon = match el.get("lon").and_then(|v| v.as_f64()) {
+            Some(v) => v,
+            None => continue,
+        };
+        let (x, z) = geo.latlon_to_xz(lat, lon);
+        node_coords.insert(id, (x, z));
+
+        if let Some(tags) = el.get("tags").and_then(|v| v.as_object()) {
+            let get = |k: &str| tags.get(k).and_then(|v| v.as_str());
+            let kind = if get("natural") == Some("tree") {
+                Some("tree")
+            } else if get("highway") == Some("street_lamp") {
+                Some("street_lamp")
+            } else if get("highway") == Some("traffic_signals") {
+                Some("traffic_signals")
+            } else if get("amenity") == Some("bench") {
+                Some("bench")
+            } else if get("amenity") == Some("fountain") {
+                Some("fountain")
+            } else if get("amenity") == Some("waste_basket") {
+                Some("waste_basket")
+            } else if matches!(get("historic"), Some("monument") | Some("memorial")) {
+                Some("monument")
+            } else if matches!(get("power"), Some("tower") | Some("pole")) {
+                Some("power_pole")
+            } else if get("barrier") == Some("bollard") {
+                Some("bollard")
+            } else {
+                None
+            };
+            if let Some(k) = kind {
+                data.nodes.push(OsmNodeFeature {
+                    x,
+                    z,
+                    kind: k.to_string(),
+                    leaf_type: get("leaf_type").or_else(|| get("species")).map(|s| s.to_string()),
+                });
+            }
+        }
+    }
+
+    // Second pass: ways
+    for el in elements {
+        if el.get("type").and_then(|v| v.as_str()) != Some("way") {
+            continue;
+        }
+        let tags = match el.get("tags").and_then(|v| v.as_object()) {
+            Some(t) => t,
+            None => continue,
+        };
+        let node_ids = match el.get("nodes").and_then(|v| v.as_array()) {
+            Some(arr) => arr,
+            None => continue,
+        };
+        let mut pts = Vec::with_capacity(node_ids.len());
+        for nid_v in node_ids {
+            if let Some(nid) = nid_v.as_u64() {
+                if let Some(&xz) = node_coords.get(&nid) {
+                    pts.push(xz);
+                }
+            }
+        }
+        if pts.len() < 2 {
+            continue;
+        }
+        let get = |k: &str| tags.get(k).and_then(|v| v.as_str());
+        let wid = el.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+
+        if let Some(btype) = get("building") {
+            if pts.len() >= 3 {
+                let levels = get("building:levels")
+                    .and_then(parse_number)
+                    .map(|v| v.round().clamp(1.0, 160.0) as u32)
+                    .unwrap_or(0);
+                let roof_levels = get("roof:levels")
+                    .and_then(parse_number)
+                    .map(|v| v.round().clamp(0.0, 10.0) as u32)
+                    .unwrap_or(0);
+                let min_level = get("building:min_level")
+                    .and_then(parse_number)
+                    .map(|v| v.round().clamp(0.0, 80.0) as u32)
+                    .unwrap_or(0);
+                let height_m = get("height")
+                    .and_then(parse_height_meters)
+                    .unwrap_or(0.0);
+                let min_height_m = get("min_height")
+                    .and_then(parse_height_meters)
+                    .unwrap_or(0.0);
+                let roof_height_m = get("roof:height")
+                    .and_then(parse_height_meters)
+                    .unwrap_or(0.0);
+                let explicit_roof = get("roof:shape");
+                data.buildings.push(OsmBuilding {
+                    id: wid,
+                    polygon: pts,
+                    height_m,
+                    levels,
+                    roof_levels,
+                    min_height_m,
+                    min_level,
+                    material: get("building:material").map(|s| s.to_string()),
+                    color: get("building:colour").map(|s| s.to_string()),
+                    roof_shape: explicit_roof.unwrap_or("flat").to_string(),
+                    has_explicit_roof_shape: explicit_roof.is_some(),
+                    roof_color: get("roof:colour").map(|s| s.to_string()),
+                    roof_material: get("roof:material").map(|s| s.to_string()),
+                    roof_height_m,
+                    building_type: btype.to_string(),
+                    building_use: get("building:use")
+                        .or_else(|| get("amenity"))
+                        .or_else(|| get("shop"))
+                        .map(|s| s.to_string()),
+                });
+            }
+            continue;
+        }
+
+        if let Some(hw) = get("highway") {
+            let lanes = get("lanes").and_then(parse_number).map(|v| v.round().clamp(1.0, 8.0) as u32);
+            let width_m = get("width")
+                .and_then(parse_number)
+                .unwrap_or_else(|| {
+                    if let Some(l) = lanes {
+                        (l as f64) * 3.2
+                    } else {
+                        road_width_default(hw)
+                    }
+                });
+            data.roads.push(OsmRoad {
+                points: pts,
+                highway_type: hw.to_string(),
+                width_m,
+                is_bridge: matches!(get("bridge"), Some("yes") | Some("viaduct") | Some("true")),
+                is_tunnel: matches!(get("tunnel"), Some("yes") | Some("building_passage") | Some("true")),
+                surface: get("surface").map(|s| s.to_string()),
+                lanes,
+            });
+            continue;
+        }
+
+        if let Some(rt) = get("railway") {
+            if matches!(rt, "rail" | "tram" | "light_rail" | "narrow_gauge" | "subway") {
+                data.railways.push(OsmRailway {
+                    points: pts,
+                    rail_type: rt.to_string(),
+                });
+            }
+            continue;
+        }
+
+        if get("natural") == Some("water") || get("landuse") == Some("reservoir") || get("amenity") == Some("fountain") {
+            if pts.len() >= 3 {
+                let wt = get("water")
+                    .or_else(|| get("amenity"))
+                    .unwrap_or("lake")
+                    .to_string();
+                data.water_polys.push(OsmWaterPoly {
+                    polygon: pts,
+                    water_type: wt,
+                });
+            }
+            continue;
+        }
+
+        if let Some(ww) = get("waterway") {
+            let width_m = get("width").and_then(parse_number).unwrap_or(match ww {
+                "river" => 12.0,
+                "canal" => 8.0,
+                "stream" => 3.5,
+                "ditch" | "drain" => 2.0,
+                _ => 5.0,
+            });
+            data.waterways.push(OsmWaterway {
+                points: pts,
+                width_m,
+                waterway_type: ww.to_string(),
+            });
+            continue;
+        }
+
+        if let Some(barrier) = get("barrier") {
+            data.barriers.push(OsmBarrier {
+                points: pts,
+                kind: barrier.to_string(),
+            });
+            continue;
+        }
+
+        if get("natural") == Some("tree_row") {
+            data.barriers.push(OsmBarrier {
+                points: pts,
+                kind: "tree_row".to_string(),
+            });
+            continue;
+        }
+
+        if pts.len() >= 3 {
+            let kind = get("landuse")
+                .or_else(|| get("leisure"))
+                .or_else(|| get("natural"))
+                .or_else(|| get("amenity"));
+            if let Some(k) = kind {
+                data.landuses.push(OsmLanduse {
+                    polygon: pts,
+                    kind: k.to_string(),
+                });
+            }
+        }
+    }
+
+    Ok(data)
+}

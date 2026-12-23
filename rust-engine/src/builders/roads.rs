@@ -1,0 +1,159 @@
+use crate::builders::{dist_point_to_segment, hash2d};
+use crate::config::GenerationConfig;
+use crate::sources::osm::OsmData;
+use crate::world::VoxelWorld;
+
+pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig) {
+    if !cfg.roads.enabled {
+        return;
+    }
+
+    let scale = cfg.scale_meters_per_block.max(0.25);
+    let asphalt_id = world.intern_block("minecraft:gray_concrete");
+    let asphalt_alt_id = world.intern_block("minecraft:cyan_terracotta");
+    let blackstone_id = world.intern_block("minecraft:polished_blackstone");
+    let sidewalk_id = world.intern_block("minecraft:smooth_stone");
+    let curb_id = world.intern_block("minecraft:polished_andesite");
+    let white_line_id = world.intern_block("minecraft:white_concrete");
+    let yellow_line_id = world.intern_block("minecraft:yellow_concrete");
+    let cobble_id = world.intern_block("minecraft:cobblestone");
+    let gravel_id = world.intern_block("minecraft:gravel");
+    let fence_id = world.intern_block("minecraft:iron_bars");
+    let pillar_id = world.intern_block("minecraft:stone_bricks");
+    let air_id = 0u16;
+
+    for road in &osm.roads {
+        let base_w = (road.width_m / scale) * cfg.roads.highway_width_scale;
+        let half_w = (base_w * 0.5).clamp(1.0, 14.0);
+        let is_major = matches!(
+            road.highway_type.as_str(),
+            "motorway" | "trunk" | "primary" | "secondary" | "tertiary"
+        );
+        let is_path = matches!(
+            road.highway_type.as_str(),
+            "footway" | "path" | "cycleway" | "steps" | "track"
+        );
+        let has_sidewalk = cfg.roads.sidewalks && !is_path && half_w >= 2.2;
+        let sidewalk_w = if has_sidewalk { 1.4 } else { 0.0 };
+        let outer = (half_w + sidewalk_w).ceil() as i32 + 1;
+
+        for seg in 0..road.points.len().saturating_sub(1) {
+            let (ax, az) = road.points[seg];
+            let (bx, bz) = road.points[seg + 1];
+            let seg_len = ((bx - ax).powi(2) + (bz - az).powi(2)).sqrt().max(1e-6);
+            let ux = (bx - ax) / seg_len;
+            let uz = (bz - az) / seg_len;
+
+            let x0 = (ax.min(bx).floor() as i32 - outer).max(0);
+            let x1 = (ax.max(bx).ceil() as i32 + outer).min(world.width as i32 - 1);
+            let z0 = (az.min(bz).floor() as i32 - outer).max(0);
+            let z1 = (az.max(bz).ceil() as i32 + outer).min(world.length as i32 - 1);
+
+            let deck_y_a = world.get_surface_y(ax.round() as i32, az.round() as i32);
+            let deck_y_b = world.get_surface_y(bx.round() as i32, bz.round() as i32);
+
+            for z in z0..=z1 {
+                for x in x0..=x1 {
+                    let px = x as f64 + 0.5;
+                    let pz = z as f64 + 0.5;
+                    let d = dist_point_to_segment(px, pz, ax, az, bx, bz);
+                    if d > half_w + sidewalk_w {
+                        continue;
+                    }
+
+                    let t = (((px - ax) * ux + (pz - az) * uz) / seg_len).clamp(0.0, 1.0);
+                    let road_y = if road.is_bridge && cfg.roads.bridges {
+                        (deck_y_a as f64 + (deck_y_b - deck_y_a) as f64 * t).round() as i32 + 1
+                    } else {
+                        world.get_surface_y(x, z)
+                    };
+
+                    // Tunnel carving
+                    if road.is_tunnel && cfg.roads.tunnels {
+                        for cy in (road_y + 1)..=(road_y + 4) {
+                            world.set_block_id(x, cy, z, air_id);
+                        }
+                        world.set_block_id(x, road_y + 5, z, pillar_id);
+                    }
+
+                    if d <= half_w {
+                        let along = (px - ax) * ux + (pz - az) * uz;
+                        let h = hash2d(x, z, cfg.seed);
+
+                        let bid = if is_path {
+                            match road.highway_type.as_str() {
+                                "track" => gravel_id,
+                                "pedestrian" | "steps" => cobble_id,
+                                _ => sidewalk_id,
+                            }
+                        } else if cfg.roads.markings && is_major && d < 0.55 && ((along as i32).rem_euclid(6) < 3) {
+                            if matches!(road.highway_type.as_str(), "motorway" | "trunk") {
+                                yellow_line_id
+                            } else {
+                                white_line_id
+                            }
+                        } else if cfg.roads.asphalt_weathering {
+                            match h % 9 {
+                                0 => asphalt_alt_id,
+                                1 => blackstone_id,
+                                _ => asphalt_id,
+                            }
+                        } else {
+                            asphalt_id
+                        };
+
+                        world.set_block_id(x, road_y, z, bid);
+                        // Clear air above road deck
+                        if !road.is_tunnel {
+                            for cy in (road_y + 1)..=(road_y + 4) {
+                                world.set_block_id(x, cy, z, air_id);
+                            }
+                        }
+
+                        // Bridge supports & railings
+                        if road.is_bridge && cfg.roads.bridges {
+                            world.set_block_id(x, road_y - 1, z, pillar_id);
+                            if d >= half_w - 0.8 {
+                                world.set_block_id(x, road_y + 1, z, fence_id);
+                            }
+                            if (along as i32).rem_euclid(12) == 0 && d >= half_w - 1.2 {
+                                let ground_y = world.get_surface_y(x, z);
+                                for py in (ground_y - 2)..(road_y - 1) {
+                                    world.set_block_id(x, py, z, pillar_id);
+                                }
+                            }
+                        }
+                    } else if has_sidewalk {
+                        let is_curb = cfg.roads.curbs && d <= half_w + 0.65;
+                        world.set_block_id(x, road_y, z, if is_curb { curb_id } else { sidewalk_id });
+                        for cy in (road_y + 1)..=(road_y + 3) {
+                            world.set_block_id(x, cy, z, air_id);
+                        }
+                    }
+                }
+            }
+
+            // Procedural streetlights along major roads
+            if cfg.roads.streetlights && is_major && seg_len >= 6.0 {
+                let spacing = cfg.roads.streetlight_spacing.max(6) as f64;
+                let nx = -uz;
+                let nz = ux;
+                let mut dist_along = spacing * 0.5;
+                let mut side = 1.0;
+                while dist_along < seg_len {
+                    let lx = (ax + ux * dist_along + nx * (half_w + 0.8) * side).round() as i32;
+                    let lz = (az + uz * dist_along + nz * (half_w + 0.8) * side).round() as i32;
+                    if world.in_bounds_xz(lx, lz) {
+                        let ly = world.get_surface_y(lx, lz);
+                        world.set_block(lx, ly + 1, lz, "minecraft:iron_bars");
+                        world.set_block(lx, ly + 2, lz, "minecraft:iron_bars");
+                        world.set_block(lx, ly + 3, lz, "minecraft:iron_bars");
+                        world.set_block(lx, ly + 4, lz, "minecraft:lantern");
+                    }
+                    dist_along += spacing;
+                    side = -side;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,359 @@
+use crate::config::GenerationConfig;
+use crate::nbt::NbtTag;
+use crate::world::VoxelWorld;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Parse "minecraft:oak_stairs[facing=north,half=bottom]" into (Name, Properties map)
+fn parse_block_state(s: &str) -> NbtTag {
+    let mut comp = NbtTag::compound();
+    if let Some(bracket) = s.find('[') {
+        let name = &s[..bracket];
+        let props_str = s[bracket + 1..].trim_end_matches(']');
+        comp.insert("Name".to_string(), NbtTag::String(name.to_string()));
+        let mut props = NbtTag::compound();
+        for pair in props_str.split(',') {
+            if let Some((k, v)) = pair.split_once('=') {
+                props.insert(k.trim().to_string(), NbtTag::String(v.trim().to_string()));
+            }
+        }
+        if !props.is_empty() {
+            comp.insert("Properties".to_string(), NbtTag::Compound(props));
+        }
+    } else {
+        comp.insert("Name".to_string(), NbtTag::String(s.to_string()));
+    }
+    NbtTag::Compound(comp)
+}
+
+/// Pack indices into 64-bit longs (Minecraft 1.16+ non-spanning packing!)
+fn pack_indices(indices: &[usize], bits_per_entry: usize) -> Vec<i64> {
+    let entries_per_long = 64 / bits_per_entry;
+    let num_longs = (indices.len() + entries_per_long - 1) / entries_per_long;
+    let mask = (1u64 << bits_per_entry) - 1;
+    let mut longs = vec![0i64; num_longs];
+    for (i, &val) in indices.iter().enumerate() {
+        let long_idx = i / entries_per_long;
+        let bit_offset = (i % entries_per_long) * bits_per_entry;
+        longs[long_idx] |= ((val as u64 & mask) << bit_offset) as i64;
+    }
+    longs
+}
+
+fn build_chunk_nbt(world: &VoxelWorld, cx: i32, cz: i32, data_version: i32) -> NbtTag {
+    let mut root = NbtTag::compound();
+    root.insert("DataVersion".to_string(), NbtTag::Int(data_version));
+    root.insert("xPos".to_string(), NbtTag::Int(cx));
+    root.insert("yPos".to_string(), NbtTag::Int(-4));
+    root.insert("zPos".to_string(), NbtTag::Int(cz));
+    root.insert("Status".to_string(), NbtTag::String("minecraft:full".to_string()));
+    root.insert("LastUpdate".to_string(), NbtTag::Long(0));
+    root.insert("InhabitedTime".to_string(), NbtTag::Long(0));
+    root.insert("isLightOn".to_string(), NbtTag::Byte(0));
+
+    let mut sections_list = Vec::with_capacity(24);
+    for sy in -4..20 {
+        let mut sec = NbtTag::compound();
+        sec.insert("Y".to_string(), NbtTag::Byte(sy as i8));
+
+        // Build block_states palette for this 16x16x16 section
+        let mut local_palette: Vec<u16> = Vec::new();
+        let mut local_map: HashMap<u16, usize> = HashMap::new();
+        let mut indices = vec![0usize; 4096];
+
+        if let Some(raw_sec) = world.sections.get(&(cx, sy, cz)) {
+            for (i, &gid) in raw_sec.iter().enumerate() {
+                let lid = if let Some(&existing) = local_map.get(&gid) {
+                    existing
+                } else {
+                    let next = local_palette.len();
+                    local_palette.push(gid);
+                    local_map.insert(gid, next);
+                    next
+                };
+                indices[i] = lid;
+            }
+        } else {
+            local_palette.push(0);
+        }
+
+        let mut block_states = NbtTag::compound();
+        let palette_tags: Vec<NbtTag> = local_palette
+            .iter()
+            .map(|&gid| parse_block_state(world.block_name(gid)))
+            .collect();
+        block_states.insert("palette".to_string(), NbtTag::List(10, palette_tags));
+
+        if local_palette.len() > 1 {
+            let bits = (local_palette.len() as f64).log2().ceil() as usize;
+            let bits = bits.max(4);
+            block_states.insert("data".to_string(), NbtTag::LongArray(pack_indices(&indices, bits)));
+        }
+        sec.insert("block_states".to_string(), NbtTag::Compound(block_states));
+
+        // Biomes 4x4x4 for this section
+        let mut biome_palette: Vec<String> = Vec::new();
+        let mut biome_map: HashMap<String, usize> = HashMap::new();
+        let mut b_indices = vec![0usize; 64];
+        for bz in 0..4 {
+            for bx in 0..4 {
+                let wx = cx * 16 + bx * 4 + 2;
+                let wz = cz * 16 + bz * 4 + 2;
+                let bname = world.get_biome_name(wx, wz).to_string();
+                let lid = if let Some(&existing) = biome_map.get(&bname) {
+                    existing
+                } else {
+                    let next = biome_palette.len();
+                    biome_palette.push(bname.clone());
+                    biome_map.insert(bname, next);
+                    next
+                };
+                for by in 0..4usize {
+                    b_indices[(by << 4) | ((bz as usize) << 2) | (bx as usize)] = lid;
+                }
+            }
+        }
+        let mut biomes_tag = NbtTag::compound();
+        let b_tags: Vec<NbtTag> = biome_palette.into_iter().map(NbtTag::String).collect();
+        biomes_tag.insert("palette".to_string(), NbtTag::List(8, b_tags));
+        if b_indices.iter().any(|&v| v != 0) {
+            let b_bits = (biome_map.len() as f64).log2().ceil() as usize;
+            let b_bits = b_bits.max(1);
+            biomes_tag.insert("data".to_string(), NbtTag::LongArray(pack_indices(&b_indices, b_bits)));
+        }
+        sec.insert("biomes".to_string(), NbtTag::Compound(biomes_tag));
+
+        sections_list.push(NbtTag::Compound(sec));
+    }
+    root.insert("sections".to_string(), NbtTag::List(10, sections_list));
+
+    // Heightmaps (9 bits per entry, 256 entries, 37 longs)
+    let mut hm_vals = vec![0usize; 256];
+    for lz in 0..16 {
+        for lx in 0..16 {
+            let wx = cx * 16 + lx;
+            let wz = cz * 16 + lz;
+            let (top_y, _) = world.highest_solid_y(wx, wz);
+            hm_vals[(lz * 16 + lx) as usize] = (top_y + 65).clamp(0, 511) as usize;
+        }
+    }
+    let packed_hm = pack_indices(&hm_vals, 9);
+    let mut heightmaps = NbtTag::compound();
+    heightmaps.insert("MOTION_BLOCKING".to_string(), NbtTag::LongArray(packed_hm.clone()));
+    heightmaps.insert("WORLD_SURFACE".to_string(), NbtTag::LongArray(packed_hm));
+    root.insert("Heightmaps".to_string(), NbtTag::Compound(heightmaps));
+
+    root.insert("block_entities".to_string(), NbtTag::List(10, vec![]));
+    root.insert("entities".to_string(), NbtTag::List(10, vec![]));
+    root.insert("fluid_ticks".to_string(), NbtTag::List(10, vec![]));
+    root.insert("block_ticks".to_string(), NbtTag::List(10, vec![]));
+    NbtTag::Compound(root)
+}
+
+pub fn export_anvil_world(
+    world: &VoxelWorld,
+    cfg: &GenerationConfig,
+    world_dir: &Path,
+) -> Result<usize, String> {
+    let region_dir = world_dir.join("region");
+    fs::create_dir_all(&region_dir).map_err(|e| format!("Failed to create region dir: {e}"))?;
+
+    let chunks_x = ((world.width as i32) + 15) / 16;
+    let chunks_z = ((world.length as i32) + 15) / 16;
+
+    // Group chunks into 32x32 regions
+    let mut regions: BTreeMap<(i32, i32), Vec<(i32, i32)>> = BTreeMap::new();
+    for cz in 0..chunks_z {
+        for cx in 0..chunks_x {
+            regions.entry((cx.div_euclid(32), cz.div_euclid(32))).or_default().push((cx, cz));
+        }
+    }
+
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0);
+
+    let data_version = cfg.data_version();
+    let mut total_chunks = 0usize;
+
+    for ((rx, rz), chunk_list) in regions {
+        let mut locations = vec![0u8; 4096];
+        let mut timestamps = vec![0u8; 4096];
+        let mut body: Vec<u8> = Vec::new();
+        let mut current_sector: u32 = 2; // Sectors 0 and 1 are header
+
+        for (cx, cz) in chunk_list {
+            let chunk_nbt = build_chunk_nbt(world, cx, cz, data_version);
+            let compressed = chunk_nbt
+                .write_root_zlib("")
+                .map_err(|e| format!("Zlib error on chunk ({cx},{cz}): {e}"))?;
+
+            let payload_len = (compressed.len() + 1) as u32; // +1 for compression byte
+            let total_len = payload_len + 4;
+            let sector_count = (total_len + 4095) / 4096;
+
+            let lx = cx.rem_euclid(32) as usize;
+            let lz = cz.rem_euclid(32) as usize;
+            let h_idx = (lx + lz * 32) * 4;
+
+            locations[h_idx] = ((current_sector >> 16) & 0xFF) as u8;
+            locations[h_idx + 1] = ((current_sector >> 8) & 0xFF) as u8;
+            locations[h_idx + 2] = (current_sector & 0xFF) as u8;
+            locations[h_idx + 3] = sector_count.min(255) as u8;
+
+            let ts_bytes = now_secs.to_be_bytes();
+            timestamps[h_idx..h_idx + 4].copy_from_slice(&ts_bytes);
+
+            body.extend_from_slice(&payload_len.to_be_bytes());
+            body.push(2); // Zlib
+            body.extend_from_slice(&compressed);
+
+            let pad = (sector_count * 4096) as usize - total_len as usize;
+            if pad > 0 {
+                body.resize(body.len() + pad, 0);
+            }
+            current_sector += sector_count;
+            total_chunks += 1;
+        }
+
+        let mca_path = region_dir.join(format!("r.{rx}.{rz}.mca"));
+        let mut f = File::create(&mca_path).map_err(|e| format!("Failed to write {mca_path:?}: {e}"))?;
+        f.write_all(&locations).map_err(|e| e.to_string())?;
+        f.write_all(&timestamps).map_err(|e| e.to_string())?;
+        f.write_all(&body).map_err(|e| e.to_string())?;
+    }
+
+    // Write level.dat
+    let spawn_x = (world.width / 2) as i32;
+    let spawn_z = (world.length / 2) as i32;
+    let (spawn_y, _) = world.highest_solid_y(spawn_x, spawn_z);
+    let spawn_y = (spawn_y + 2).clamp(64, 315);
+
+    let game_type = match cfg.export.game_mode.as_str() {
+        "survival" => 0,
+        "adventure" => 2,
+        "spectator" => 3,
+        _ => 1, // creative
+    };
+
+    let mut version_tag = NbtTag::compound();
+    version_tag.insert("Id".to_string(), NbtTag::Int(data_version));
+    version_tag.insert("Name".to_string(), NbtTag::String(cfg.mc_version.clone()));
+    version_tag.insert("Snapshot".to_string(), NbtTag::Byte(0));
+
+    let mut gamerules = NbtTag::compound();
+    gamerules.insert(
+        "doDaylightCycle".to_string(),
+        NbtTag::String(if cfg.export.daylight_cycle { "true" } else { "false" }.to_string()),
+    );
+    gamerules.insert("doMobSpawning".to_string(), NbtTag::String("false".to_string()));
+    gamerules.insert("doWeatherCycle".to_string(), NbtTag::String("false".to_string()));
+
+    // Complete Minecraft 1.19–1.21.4 WorldGenSettings.dimensions (empty map fails Safe Mode!)
+    let make_layer = |block: &str, height: i32| -> NbtTag {
+        let mut l = NbtTag::compound();
+        l.insert("block".to_string(), NbtTag::String(block.to_string()));
+        l.insert("height".to_string(), NbtTag::Int(height));
+        NbtTag::Compound(l)
+    };
+    let mut flat_settings = NbtTag::compound();
+    flat_settings.insert("biome".to_string(), NbtTag::String("minecraft:plains".to_string()));
+    flat_settings.insert("features".to_string(), NbtTag::Byte(0));
+    flat_settings.insert("lakes".to_string(), NbtTag::Byte(0));
+    flat_settings.insert(
+        "layers".to_string(),
+        NbtTag::List(
+            10,
+            vec![
+                make_layer("minecraft:bedrock", 1),
+                make_layer("minecraft:deepslate", 63),
+                make_layer("minecraft:stone", 59),
+                make_layer("minecraft:dirt", 4),
+                make_layer("minecraft:grass_block", 1),
+            ],
+        ),
+    );
+    flat_settings.insert("structure_overrides".to_string(), NbtTag::List(8, vec![]));
+
+    let mut overworld_gen = NbtTag::compound();
+    overworld_gen.insert("type".to_string(), NbtTag::String("minecraft:flat".to_string()));
+    overworld_gen.insert("settings".to_string(), NbtTag::Compound(flat_settings));
+
+    let mut overworld = NbtTag::compound();
+    overworld.insert("type".to_string(), NbtTag::String("minecraft:overworld".to_string()));
+    overworld.insert("generator".to_string(), NbtTag::Compound(overworld_gen));
+
+    let mut nether_biome_src = NbtTag::compound();
+    nether_biome_src.insert("type".to_string(), NbtTag::String("minecraft:multi_noise".to_string()));
+    nether_biome_src.insert("preset".to_string(), NbtTag::String("minecraft:nether".to_string()));
+    let mut nether_gen = NbtTag::compound();
+    nether_gen.insert("type".to_string(), NbtTag::String("minecraft:noise".to_string()));
+    nether_gen.insert("settings".to_string(), NbtTag::String("minecraft:nether".to_string()));
+    nether_gen.insert("biome_source".to_string(), NbtTag::Compound(nether_biome_src));
+    let mut nether = NbtTag::compound();
+    nether.insert("type".to_string(), NbtTag::String("minecraft:the_nether".to_string()));
+    nether.insert("generator".to_string(), NbtTag::Compound(nether_gen));
+
+    let mut end_biome_src = NbtTag::compound();
+    end_biome_src.insert("type".to_string(), NbtTag::String("minecraft:the_end".to_string()));
+    let mut end_gen = NbtTag::compound();
+    end_gen.insert("type".to_string(), NbtTag::String("minecraft:noise".to_string()));
+    end_gen.insert("settings".to_string(), NbtTag::String("minecraft:end".to_string()));
+    end_gen.insert("biome_source".to_string(), NbtTag::Compound(end_biome_src));
+    let mut the_end = NbtTag::compound();
+    the_end.insert("type".to_string(), NbtTag::String("minecraft:the_end".to_string()));
+    the_end.insert("generator".to_string(), NbtTag::Compound(end_gen));
+
+    let mut dimensions = NbtTag::compound();
+    dimensions.insert("minecraft:overworld".to_string(), NbtTag::Compound(overworld));
+    dimensions.insert("minecraft:the_nether".to_string(), NbtTag::Compound(nether));
+    dimensions.insert("minecraft:the_end".to_string(), NbtTag::Compound(the_end));
+
+    let mut world_gen = NbtTag::compound();
+    world_gen.insert("bonus_chest".to_string(), NbtTag::Byte(0));
+    world_gen.insert("seed".to_string(), NbtTag::Long(cfg.seed as i64));
+    world_gen.insert("generate_features".to_string(), NbtTag::Byte(0));
+    world_gen.insert("dimensions".to_string(), NbtTag::Compound(dimensions));
+
+    let mut data_packs = NbtTag::compound();
+    data_packs.insert(
+        "Enabled".to_string(),
+        NbtTag::List(8, vec![NbtTag::String("vanilla".to_string())]),
+    );
+    data_packs.insert("Disabled".to_string(), NbtTag::List(8, vec![]));
+
+    let mut data = NbtTag::compound();
+    data.insert("DataVersion".to_string(), NbtTag::Int(data_version));
+    data.insert("version".to_string(), NbtTag::Int(19133));
+    data.insert("Version".to_string(), NbtTag::Compound(version_tag));
+    data.insert("LevelName".to_string(), NbtTag::String(cfg.world_name.clone()));
+    data.insert("GameType".to_string(), NbtTag::Int(game_type));
+    data.insert("allowCommands".to_string(), NbtTag::Byte(1));
+    data.insert("initialized".to_string(), NbtTag::Byte(1));
+    data.insert("Difficulty".to_string(), NbtTag::Byte(1));
+    data.insert("SpawnX".to_string(), NbtTag::Int(spawn_x));
+    data.insert("SpawnY".to_string(), NbtTag::Int(spawn_y));
+    data.insert("SpawnZ".to_string(), NbtTag::Int(spawn_z));
+    data.insert("SpawnAngle".to_string(), NbtTag::Float(0.0));
+    data.insert("Time".to_string(), NbtTag::Long(6000));
+    data.insert("DayTime".to_string(), NbtTag::Long(6000));
+    data.insert("LastPlayed".to_string(), NbtTag::Long((now_secs as i64) * 1000));
+    data.insert("DataPacks".to_string(), NbtTag::Compound(data_packs));
+    data.insert("GameRules".to_string(), NbtTag::Compound(gamerules));
+    data.insert("WorldGenSettings".to_string(), NbtTag::Compound(world_gen));
+
+    let mut root = NbtTag::compound();
+    root.insert("Data".to_string(), NbtTag::Compound(data));
+    let level_dat = NbtTag::Compound(root)
+        .write_root_gzip("")
+        .map_err(|e| format!("Failed to compress level.dat: {e}"))?;
+
+    fs::write(world_dir.join("level.dat"), level_dat).map_err(|e| e.to_string())?;
+    fs::write(world_dir.join("session.lock"), [0xE2, 0x98, 0x83]).ok();
+
+    Ok(total_chunks)
+}

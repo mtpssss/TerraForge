@@ -1,0 +1,185 @@
+@import 'leaflet/dist/leaflet.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Light Mode — Soft Alabaster / Cool Mist */
+  --rgb-bg-primary: 244 244 246;
+  --rgb-bg-secondary: 250 250 252;
+  --rgb-bg-tertiary: 235 235 240;
+  --rgb-bg-elevated: 255 255 255;
+  --color-bg-overlay: rgba(10, 10, 12, 0.42);
+
+  --color-border-primary: rgba(0, 0, 0, 0.08);
+  --color-border-secondary: rgba(0, 0, 0, 0.15);
+  --color-border-specular: rgba(255, 255, 255, 0.9);
+
+  --rgb-text-primary: 10 10 12;
+  --rgb-text-secondary: 72 72 82;
+  --rgb-text-muted: 118 118 130;
+  --rgb-text-inverse: 255 255 255;
+
+  --rgb-accent-primary: 10 10 12;
+  --rgb-accent-hover: 36 36 42;
+  --color-accent-primary: #0a0a0c;
+  --color-accent-hover: #24242a;
+  --color-accent-glow: rgba(10, 10, 12, 0.14);
+
+  --glass-bg: rgba(255, 255, 255, 0.66);
+  --glass-strong-bg: rgba(255, 255, 255, 0.88);
+  --glass-elevated-bg: rgba(255, 255, 255, 0.74);
+  --glass-spotlight: rgba(10, 10, 12, 0.055);
+  --glass-border-hover: rgba(0, 0, 0, 0.18);
+  --shadow-glass: 0 10px 30px -10px rgba(10, 10, 14, 0.08), inset 0 1px 0 0 rgba(255, 255, 255, 0.92);
+  --shadow-glass-hover: 0 20px 42px -12px rgba(10, 10, 14, 0.14), inset 0 1px 0 0 rgba(255, 255, 255, 1);
+  --shadow-accent-glow: 0 8px 22px -4px rgba(10, 10, 12, 0.24), 0 0 0 1px rgba(10, 10, 12, 0.08);
+  --ascii-opacity: 0.16;
+
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', Consolas, ui-monospace, monospace;
+  --ease-snappy: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root.dark {
+  /* Dark Mode — Deep Obsidian Canvas */
+  --rgb-bg-primary: 9 9 11;
+  --rgb-bg-secondary: 15 15 18;
+  --rgb-bg-tertiary: 24 24 29;
+  --rgb-bg-elevated: 28 28 34;
+  --color-bg-overlay: rgba(4, 4, 6, 0.66);
+
+  --color-border-primary: rgba(255, 255, 255, 0.09);
+  --color-border-secondary: rgba(255, 255, 255, 0.17);
+  --color-border-specular: rgba(255, 255, 255, 0.14);
+
+  --rgb-text-primary: 250 250 252;
+  --rgb-text-secondary: 168 168 179;
+  --rgb-text-muted: 113 113 124;
+  --rgb-text-inverse: 9 9 11;
+
+  --rgb-accent-primary: 255 255 255;
+  --rgb-accent-hover: 228 228 233;
+  --color-accent-primary: #ffffff;
+  --color-accent-hover: #e4e4e9;
+  --color-accent-glow: rgba(255, 255, 255, 0.14);
+
+  --glass-bg: rgba(20, 20, 24, 0.52);
+  --glass-strong-bg: rgba(18, 18, 22, 0.86);
+  --glass-elevated-bg: rgba(26, 26, 32, 0.58);
+  --glass-spotlight: rgba(255, 255, 255, 0.085);
+  --glass-border-hover: rgba(255, 255, 255, 0.24);
+  --shadow-glass: 0 14px 36px -12px rgba(0, 0, 0, 0.55), inset 0 1px 0 0 rgba(255, 255, 255, 0.12), inset 1px 0 0 0 rgba(255, 255, 255, 0.05);
+  --shadow-glass-hover: 0 24px 52px -12px rgba(0, 0, 0, 0.72), 0 0 28px rgba(255, 255, 255, 0.06), inset 0 1px 0 0 rgba(255, 255, 255, 0.22);
+  --shadow-accent-glow: 0 0 24px rgba(255, 255, 255, 0.14), 0 4px 14px rgba(0, 0, 0, 0.35);
+  --ascii-opacity: 0.22;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: rgb(var(--rgb-bg-primary));
+  color: rgb(var(--rgb-text-primary));
+  font-family: var(--font-sans);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.glass {
+  background: var(--glass-bg);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border: 1px solid var(--color-border-primary);
+  box-shadow: var(--shadow-glass);
+}
+
+.glass-strong {
+  background: var(--glass-strong-bg);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  border: 1px solid var(--color-border-secondary);
+  box-shadow: var(--shadow-glass-hover);
+}
+
+.btn-primary {
+  background: var(--color-accent-primary);
+  color: rgb(var(--rgb-text-inverse));
+  box-shadow: var(--shadow-accent-glow);
+  transition: transform 140ms var(--ease-snappy), background 160ms ease, opacity 160ms ease;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+}
+
+.btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-border-secondary);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(var(--rgb-text-muted) / 0.65);
+}
+
+/* Leaflet obsidian theme overrides */
+.leaflet-container {
+  background: rgb(var(--rgb-bg-secondary)) !important;
+  font-family: var(--font-sans) !important;
+}
+
+.leaflet-control-attribution {
+  background: var(--glass-strong-bg) !important;
+  color: rgb(var(--rgb-text-muted)) !important;
+  backdrop-filter: blur(12px);
+  border-top-left-radius: 8px;
+  padding: 2px 6px !important;
+  font-size: 10px !important;
+}
+
+.leaflet-control-attribution a {
+  color: rgb(var(--rgb-text-secondary)) !important;
+}
+
+.leaflet-bar {
+  border: 1px solid var(--color-border-primary) !important;
+  box-shadow: var(--shadow-glass) !important;
+  border-radius: 10px !important;
+  overflow: hidden;
+}
+
+.leaflet-bar a {
+  background: var(--glass-strong-bg) !important;
+  color: rgb(var(--rgb-text-primary)) !important;
+  border-bottom: 1px solid var(--color-border-primary) !important;
+}
+
+.leaflet-bar a:hover {
+  background: rgb(var(--rgb-bg-tertiary)) !important;
+}

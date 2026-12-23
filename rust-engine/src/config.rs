@@ -1,0 +1,161 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BoundingBox {
+    pub south: f64,
+    pub west: f64,
+    pub north: f64,
+    pub east: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GenerationConfig {
+    pub world_name: String,
+    pub output_dir: String,
+    pub bbox: BoundingBox,
+    pub mc_version: String,        // "1.20.4", "1.21.1", "1.21.4"
+    pub scale_meters_per_block: f64, // e.g., 1.0 = 1:1 true scale, 2.0 = 1:2, 0.5 = 2x detail
+    pub offline_mode: bool,
+    pub seed: u64,
+
+    // Terrain & Elevation
+    pub elevation: ElevationSettings,
+    // Buildings & Architecture
+    pub buildings: BuildingSettings,
+    // Roads & Transport
+    pub roads: RoadSettings,
+    // Water & Hydrology
+    pub water: WaterSettings,
+    // Vegetation & Biomes
+    pub vegetation: VegetationSettings,
+    // Micro-details & Furniture
+    pub details: DetailSettings,
+    // Data Sources
+    pub sources: SourceSettings,
+    // World / Export
+    pub export: ExportSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ElevationSettings {
+    pub enabled: bool,
+    pub vertical_exaggeration: f64, // 0.5 .. 4.0
+    pub base_height: i32,           // Y level for min elevation (e.g., 64)
+    pub sea_level: i32,             // e.g., 62
+    pub smoothing_passes: u32,      // 0 .. 5
+    pub deep_strata: bool,          // bedrock -> deepslate -> tuff -> stone -> dirt
+    pub carve_caves_hint: bool,     // ore veins / stone variation underground
+    pub snow_line_meters: f64,      // automatic snow above altitude
+    pub cliff_rock_slope: f64,      // slope threshold where grass becomes stone/andesite
+    pub max_height_y: i32,          // clamp max Y (up to 319)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuildingSettings {
+    pub enabled: bool,
+    pub height_multiplier: f64,
+    pub default_levels: u32,
+    pub meters_per_level: f64,
+    pub use_osm_colors: bool,
+    pub use_osm_materials: bool,
+    pub roof_shapes: bool,          // flat, gabled, hipped, pyramidal, dome
+    pub windows: bool,
+    pub window_spacing: u32,
+    pub doors: bool,
+    pub interiors: bool,            // floors + ceilings + lighting inside
+    pub interior_lighting: bool,
+    pub roof_details: bool,         // AC units, parapets, skylights, railings
+    pub foundations: bool,          // extend walls down to terrain on slopes
+    pub awnings_balconies: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoadSettings {
+    pub enabled: bool,
+    pub markings: bool,             // center dashed lines & solid edge lines
+    pub crosswalks: bool,
+    pub sidewalks: bool,
+    pub curbs: bool,
+    pub streetlights: bool,
+    pub streetlight_spacing: u32,
+    pub bridges: bool,
+    pub tunnels: bool,
+    pub railways: bool,
+    pub catenary_poles: bool,
+    pub highway_width_scale: f64,   // 0.7 .. 1.8
+    pub asphalt_weathering: bool,   // mix gray_concrete / cyan_terracotta / blackstone
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WaterSettings {
+    pub enabled: bool,
+    pub river_depth: i32,
+    pub lake_depth: i32,
+    pub natural_banks: bool,        // sand/gravel/clay/mud banks
+    pub fountains: bool,
+    pub coastal_beaches: bool,
+    pub aquatic_detail: bool,       // seagrass / kelp / lily pads
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VegetationSettings {
+    pub enabled: bool,
+    pub osm_trees: bool,
+    pub forest_scatter: bool,
+    pub tree_density: f64,          // 0.0 .. 1.0
+    pub varied_species: bool,       // oak, birch, spruce, dark_oak, cherry, acacia, jungle
+    pub custom_tree_shapes: bool,   // multi-size realistic canopies
+    pub hedges: bool,
+    pub grass_and_flowers: bool,
+    pub crop_farmland: bool,        // wheat/carrots/potatoes/hay in farmland
+    pub biome_matching: bool,       // set MC biome per column
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetailSettings {
+    pub enabled: bool,
+    pub benches: bool,
+    pub fences_walls: bool,
+    pub bollards: bool,
+    pub parking_lots: bool,         // painted parking stalls
+    pub sports_pitches: bool,       // grass + white line markings
+    pub monuments: bool,
+    pub power_poles: bool,
+    pub waste_baskets: bool,
+    pub traffic_signals: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceSettings {
+    pub use_terrarium_dem: bool,
+    pub use_overpass_osm: bool,
+    pub use_satellite_color: bool,  // ESRI World Imagery RGB block matching
+    pub dem_zoom: u32,              // 10 .. 15
+    pub satellite_zoom: u32,        // 14 .. 18
+    pub satellite_blend: f64,       // 0.0 .. 1.0
+    pub cache_tiles: bool,
+    pub request_timeout_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportSettings {
+    pub game_mode: String,          // "creative", "survival", "spectator"
+    pub daylight_cycle: bool,
+    pub generate_preview_only: bool,
+    pub preview_resolution: u32,
+    pub write_icon: bool,
+    pub keep_raw_cache: bool,
+}
+
+impl GenerationConfig {
+    pub fn data_version(&self) -> i32 {
+        match self.mc_version.as_str() {
+            "1.20.4" => 3700,
+            "1.20.6" => 3839,
+            "1.21.1" => 3955,
+            "1.21.3" => 4082,
+            "1.21.4" => 4189,
+            _ => 3955,
+        }
+    }
+}

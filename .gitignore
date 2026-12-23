@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-electron/
+release/
+rust-engine/target/
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.*
+*.bak
+*.orig

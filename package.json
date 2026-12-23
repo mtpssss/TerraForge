@@ -1,0 +1,99 @@
+{
+  "name": "terraforge-obsidian",
+  "version": "1.0.0",
+  "description": "Ultra-detailed real-world map to Minecraft Java Edition generator built with Electron, Rust, and Obsidian Glass UI",
+  "author": "mtpssss <artempelevinn8@gmail.com>",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mtpssss/TerraForge.git"
+  },
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev:renderer": "vite",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.node.json",
+    "build:rust": "cargo build --release --manifest-path rust-engine/Cargo.toml",
+    "build": "npm run build:renderer && npm run build:electron",
+    "build:all": "npm run build:rust && npm run build",
+    "build:exe": "npm run build:all && electron-builder --win nsis portable",
+    "start": "electron ."
+  },
+  "build": {
+    "appId": "com.terraforge.obsidian",
+    "productName": "TerraForge",
+    "electronDist": "node_modules/electron/dist",
+    "electronVersion": "33.4.11",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "build/icon.*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "rust-engine/target/release/geo-core.exe",
+        "to": "bin/geo-core.exe"
+      }
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "mtpssss",
+        "repo": "TerraForge"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "artifactName": "TerraForge-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "TerraForge-${version}.exe"
+    }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "framer-motion": "^11.15.0",
+    "leaflet": "^1.9.4",
+    "lucide-react": "^0.469.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/leaflet": "^1.9.16",
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.17",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.7.0",
+    "autoprefixer": "^10.4.20",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  }
+}
