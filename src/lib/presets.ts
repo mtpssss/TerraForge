@@ -110,6 +110,7 @@ export const DEFAULT_CONFIG: GenerationConfig = {
 
   export: {
     game_mode: 'creative',
+    surrounding_world: 'flat',
     daylight_cycle: true,
     generate_preview_only: false,
     preview_resolution: 1024,

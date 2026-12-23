@@ -139,9 +139,15 @@ pub struct SourceSettings {
     pub request_timeout_secs: u64,
 }
 
+fn default_surrounding_world() -> String {
+    "flat".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportSettings {
     pub game_mode: String,          // "creative", "survival", "spectator"
+    #[serde(default = "default_surrounding_world")]
+    pub surrounding_world: String,  // "flat", "void", "ocean", "normal", "desert", "snow"
     pub daylight_cycle: bool,
     pub generate_preview_only: bool,
     pub preview_resolution: u32,

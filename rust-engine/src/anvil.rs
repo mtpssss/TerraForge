@@ -264,35 +264,82 @@ pub fn export_anvil_world(
     gamerules.insert("doMobSpawning".to_string(), NbtTag::String("false".to_string()));
     gamerules.insert("doWeatherCycle".to_string(), NbtTag::String("false".to_string()));
 
-    // Complete Minecraft 1.19–1.21.4 WorldGenSettings.dimensions (empty map fails Safe Mode!)
+    // Complete Minecraft 1.18–1.21.5 WorldGenSettings.dimensions (empty map fails Safe Mode!)
     let make_layer = |block: &str, height: i32| -> NbtTag {
         let mut l = NbtTag::compound();
         l.insert("block".to_string(), NbtTag::String(block.to_string()));
         l.insert("height".to_string(), NbtTag::Int(height));
         NbtTag::Compound(l)
     };
-    let mut flat_settings = NbtTag::compound();
-    flat_settings.insert("biome".to_string(), NbtTag::String("minecraft:plains".to_string()));
-    flat_settings.insert("features".to_string(), NbtTag::Byte(0));
-    flat_settings.insert("lakes".to_string(), NbtTag::Byte(0));
-    flat_settings.insert(
-        "layers".to_string(),
-        NbtTag::List(
-            10,
-            vec![
-                make_layer("minecraft:bedrock", 1),
-                make_layer("minecraft:deepslate", 63),
-                make_layer("minecraft:stone", 59),
-                make_layer("minecraft:dirt", 4),
-                make_layer("minecraft:grass_block", 1),
-            ],
-        ),
-    );
-    flat_settings.insert("structure_overrides".to_string(), NbtTag::List(8, vec![]));
 
-    let mut overworld_gen = NbtTag::compound();
-    overworld_gen.insert("type".to_string(), NbtTag::String("minecraft:flat".to_string()));
-    overworld_gen.insert("settings".to_string(), NbtTag::Compound(flat_settings));
+    let overworld_gen = if cfg.export.surrounding_world == "normal" {
+        let mut ov_biome_src = NbtTag::compound();
+        ov_biome_src.insert("type".to_string(), NbtTag::String("minecraft:multi_noise".to_string()));
+        ov_biome_src.insert("preset".to_string(), NbtTag::String("minecraft:overworld".to_string()));
+        let mut ng = NbtTag::compound();
+        ng.insert("type".to_string(), NbtTag::String("minecraft:noise".to_string()));
+        ng.insert("settings".to_string(), NbtTag::String("minecraft:overworld".to_string()));
+        ng.insert("biome_source".to_string(), NbtTag::Compound(ov_biome_src));
+        ng
+    } else {
+        let (biome_id, layers_vec) = match cfg.export.surrounding_world.as_str() {
+            "void" => (
+                "minecraft:the_void",
+                vec![make_layer("minecraft:air", 1)],
+            ),
+            "ocean" => (
+                "minecraft:ocean",
+                vec![
+                    make_layer("minecraft:bedrock", 1),
+                    make_layer("minecraft:deepslate", 63),
+                    make_layer("minecraft:stone", 42),
+                    make_layer("minecraft:gravel", 4),
+                    make_layer("minecraft:water", 17),
+                ],
+            ),
+            "desert" => (
+                "minecraft:desert",
+                vec![
+                    make_layer("minecraft:bedrock", 1),
+                    make_layer("minecraft:deepslate", 63),
+                    make_layer("minecraft:stone", 56),
+                    make_layer("minecraft:sandstone", 4),
+                    make_layer("minecraft:sand", 4),
+                ],
+            ),
+            "snow" => (
+                "minecraft:snowy_plains",
+                vec![
+                    make_layer("minecraft:bedrock", 1),
+                    make_layer("minecraft:deepslate", 63),
+                    make_layer("minecraft:stone", 59),
+                    make_layer("minecraft:dirt", 3),
+                    make_layer("minecraft:snow_block", 2),
+                ],
+            ),
+            _ => (
+                "minecraft:plains",
+                vec![
+                    make_layer("minecraft:bedrock", 1),
+                    make_layer("minecraft:deepslate", 63),
+                    make_layer("minecraft:stone", 59),
+                    make_layer("minecraft:dirt", 4),
+                    make_layer("minecraft:grass_block", 1),
+                ],
+            ),
+        };
+        let mut flat_settings = NbtTag::compound();
+        flat_settings.insert("biome".to_string(), NbtTag::String(biome_id.to_string()));
+        flat_settings.insert("features".to_string(), NbtTag::Byte(0));
+        flat_settings.insert("lakes".to_string(), NbtTag::Byte(0));
+        flat_settings.insert("layers".to_string(), NbtTag::List(10, layers_vec));
+        flat_settings.insert("structure_overrides".to_string(), NbtTag::List(8, vec![]));
+
+        let mut fg = NbtTag::compound();
+        fg.insert("type".to_string(), NbtTag::String("minecraft:flat".to_string()));
+        fg.insert("settings".to_string(), NbtTag::Compound(flat_settings));
+        fg
+    };
 
     let mut overworld = NbtTag::compound();
     overworld.insert("type".to_string(), NbtTag::String("minecraft:overworld".to_string()));

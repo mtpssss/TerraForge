@@ -126,6 +126,7 @@ export interface GenerationConfig {
 
   export: {
     game_mode: 'creative' | 'survival' | 'spectator';
+    surrounding_world: 'flat' | 'void' | 'ocean' | 'normal' | 'desert' | 'snow';
     daylight_cycle: boolean;
     generate_preview_only: boolean;
     preview_resolution: number;

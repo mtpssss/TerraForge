@@ -146,6 +146,7 @@ pub fn fetch_osm_data(
         "[out:json][timeout:45];\
         (\
           way[\"building\"]({s},{w},{n},{e});\
+          way[\"building:part\"]({s},{w},{n},{e});\
           way[\"highway\"]({s},{w},{n},{e});\
           way[\"railway\"]({s},{w},{n},{e});\
           way[\"natural\"=\"water\"]({s},{w},{n},{e});\
@@ -315,7 +316,7 @@ fn parse_overpass_json(text: &str, geo: &GeoTransform) -> Result<OsmData, String
         let get = |k: &str| tags.get(k).and_then(|v| v.as_str());
         let wid = el.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
 
-        if let Some(btype) = get("building") {
+        if let Some(btype) = get("building").or_else(|| get("building:part")) {
             if pts.len() >= 3 {
                 let levels = get("building:levels")
                     .and_then(parse_number)

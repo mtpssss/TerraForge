@@ -742,6 +742,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
+              <div className="space-y-1.5">
+                <div className="text-[12px] text-ink-secondary">Мир вокруг выбранной карты</div>
+                <GlassDropdown
+                  value={config.export.surrounding_world}
+                  onChange={(v) => update('export', { ...config.export, surrounding_world: v })}
+                  options={[
+                    { value: 'flat', label: 'Плоский мир (равнина)', sub: 'Ровная трава Y=63 вокруг карты' },
+                    { value: 'normal', label: 'Обычный мир Minecraft', sub: 'Горы, леса, океаны и биомы' },
+                    { value: 'void', label: 'Пустота (диорама)', sub: 'Идеально для фигур и вырезов района' },
+                    { value: 'ocean', label: 'Бесконечный океан', sub: 'Карта как остров в море' },
+                    { value: 'desert', label: 'Пустыня', sub: 'Ровные пески вокруг карты' },
+                    { value: 'snow', label: 'Заснеженная равнина', sub: 'Снег и зимний биом' },
+                  ]}
+                  className="w-full"
+                />
+              </div>
+
               <GlassToggle
                 label="Смена дня и ночи"
                 checked={config.export.daylight_cycle}
