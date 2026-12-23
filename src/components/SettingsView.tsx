@@ -12,6 +12,7 @@ import {
   FolderOpen,
 } from 'lucide-react';
 import { BlockPaletteSettings, GenerationConfig } from '../types';
+import { BUILDING_PRESETS } from '../lib/presets';
 import { InteractiveGlassCard } from './InteractiveGlassCard';
 import { GlassSlider } from './GlassSlider';
 import { GlassToggle } from './GlassToggle';
@@ -282,122 +283,215 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
 
         {section === 'buildings' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <InteractiveGlassCard className="p-5 space-y-5">
+          <div className="space-y-4">
+            {/* Modular Architectural Building Presets */}
+            <div className="space-y-2.5">
               <div>
                 <h3 className="font-display font-semibold text-[15px] text-ink-primary">
-                  Архитектура и этажность
+                  Архитектурные пресеты зданий
                 </h3>
                 <p className="text-[12px] text-ink-muted">
-                  Построение фасадов из тегов OpenStreetMap
+                  Каждый пресет задаёт набор модулей (цоколь, пилястры, пояски, окна, подоконники, балконы, козырьки, крыша, трубы), из которых собираются дома и небоскрёбы.
                 </p>
               </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                {BUILDING_PRESETS.map((bp) => {
+                  const active = config.buildings.preset === bp.id;
+                  return (
+                    <button
+                      key={bp.id}
+                      type="button"
+                      onClick={() =>
+                        update('buildings', {
+                          ...config.buildings,
+                          preset: bp.id,
+                        })
+                      }
+                      className={`text-left rounded-2xl p-4 transition-all active:scale-[0.99] border ${
+                        active
+                          ? 'glass-strong border-accent shadow-[var(--shadow-accent-glow)]'
+                          : 'glass border-[var(--color-border-primary)] hover:border-[var(--glass-border-hover)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <span className="font-display font-semibold text-[13px] text-ink-primary truncate">
+                          {bp.name}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded font-mono text-[9px] uppercase tracking-wider shrink-0 ${
+                            active
+                              ? 'bg-accent text-ink-inverse'
+                              : 'bg-tertiary text-ink-muted'
+                          }`}
+                        >
+                          {bp.tag}
+                        </span>
+                      </div>
 
-              <GlassToggle
-                label="Генерировать здания"
-                checked={config.buildings.enabled}
-                onChange={(c) => update('buildings', { ...config.buildings, enabled: c })}
-              />
+                      {/* Mini visual facade swatch strip (plinth / pilaster / wall / window / roof) */}
+                      <div className="h-3.5 w-full rounded-md overflow-hidden flex border border-[var(--color-border-primary)] mb-2.5">
+                        {bp.swatches.map((hex, i) => (
+                          <div
+                            key={i}
+                            className="flex-1 h-full"
+                            style={{ backgroundColor: hex }}
+                          />
+                        ))}
+                      </div>
 
-              <GlassSlider
-                label="Множитель высоты зданий"
-                value={config.buildings.height_multiplier}
-                min={0.5}
-                max={2.0}
-                step={0.05}
-                decimals={2}
-                suffix="×"
-                onChange={(v) =>
-                  update('buildings', { ...config.buildings, height_multiplier: v })
-                }
-              />
+                      <p className="text-[11px] text-ink-secondary leading-snug mb-2.5">
+                        {bp.description}
+                      </p>
 
-              <GlassSlider
-                label="Этажей по умолчанию"
-                value={config.buildings.default_levels}
-                min={1}
-                max={20}
-                step={1}
-                decimals={0}
-                onChange={(v) =>
-                  update('buildings', { ...config.buildings, default_levels: v })
-                }
-              />
-
-              <GlassSlider
-                label="Шаг окон (блоки)"
-                value={config.buildings.window_spacing}
-                min={2}
-                max={6}
-                step={1}
-                decimals={0}
-                onChange={(v) =>
-                  update('buildings', { ...config.buildings, window_spacing: v })
-                }
-              />
-            </InteractiveGlassCard>
-
-            <InteractiveGlassCard className="p-5 space-y-1.5">
-              <div className="mb-3">
-                <h3 className="font-display font-semibold text-[15px] text-ink-primary">
-                  Материалы, крыши и интерьеры
-                </h3>
-                <p className="text-[12px] text-ink-muted">
-                  Максимальная архитектурная детализация
-                </p>
+                      <div className="flex flex-wrap gap-1">
+                        {bp.parts.map((part) => (
+                          <span
+                            key={part}
+                            className="px-1.5 py-0.5 rounded-md bg-tertiary/70 text-[10px] text-ink-muted font-mono"
+                          >
+                            {part}
+                          </span>
+                        ))}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
+            </div>
 
-              <GlassToggle
-                label="Реальные цвета фасадов (OSM)"
-                description="Подбор ближайшего блока по hex/названию цвета"
-                checked={config.buildings.use_osm_colors}
-                onChange={(c) => update('buildings', { ...config.buildings, use_osm_colors: c })}
-              />
-              <GlassToggle
-                label="Материалы стен и крыш"
-                description="Кирпич, бетон, камень, медь, шифер, дерево"
-                checked={config.buildings.use_osm_materials}
-                onChange={(c) =>
-                  update('buildings', { ...config.buildings, use_osm_materials: c })
-                }
-              />
-              <GlassToggle
-                label="Сложные формы крыш"
-                description="Двускатные, вальмовые, пирамиды, купола"
-                checked={config.buildings.roof_shapes}
-                onChange={(c) => update('buildings', { ...config.buildings, roof_shapes: c })}
-              />
-              <GlassToggle
-                label="Окна и двери"
-                checked={config.buildings.windows}
-                onChange={(c) =>
-                  update('buildings', { ...config.buildings, windows: c, doors: c })
-                }
-              />
-              <GlassToggle
-                label="Перекрытия этажей и освещение"
-                description="Полы из досок и потолочные светильники внутри"
-                checked={config.buildings.interiors}
-                onChange={(c) =>
-                  update('buildings', {
-                    ...config.buildings,
-                    interiors: c,
-                    interior_lighting: c,
-                  })
-                }
-              />
-              <GlassToggle
-                label="Детали на плоских крышах"
-                description="Парапеты и технические блоки"
-                checked={config.buildings.roof_details}
-                onChange={(c) => update('buildings', { ...config.buildings, roof_details: c })}
-              />
-              <GlassToggle
-                label="Фундаменты на склонах"
-                checked={config.buildings.foundations}
-                onChange={(c) => update('buildings', { ...config.buildings, foundations: c })}
-              />
-            </InteractiveGlassCard>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <InteractiveGlassCard className="p-5 space-y-5">
+                <div>
+                  <h3 className="font-display font-semibold text-[15px] text-ink-primary">
+                    Архитектура и этажность
+                  </h3>
+                  <p className="text-[12px] text-ink-muted">
+                    Построение фасадов из тегов OpenStreetMap
+                  </p>
+                </div>
+
+                <GlassToggle
+                  label="Генерировать здания"
+                  checked={config.buildings.enabled}
+                  onChange={(c) => update('buildings', { ...config.buildings, enabled: c })}
+                />
+
+                <GlassSlider
+                  label="Множитель высоты зданий"
+                  value={config.buildings.height_multiplier}
+                  min={0.5}
+                  max={2.0}
+                  step={0.05}
+                  decimals={2}
+                  suffix="×"
+                  onChange={(v) =>
+                    update('buildings', { ...config.buildings, height_multiplier: v })
+                  }
+                />
+
+                <GlassSlider
+                  label="Этажей по умолчанию"
+                  value={config.buildings.default_levels}
+                  min={1}
+                  max={20}
+                  step={1}
+                  decimals={0}
+                  onChange={(v) =>
+                    update('buildings', { ...config.buildings, default_levels: v })
+                  }
+                />
+
+                <GlassSlider
+                  label="Шаг окон (блоки)"
+                  value={config.buildings.window_spacing}
+                  min={2}
+                  max={6}
+                  step={1}
+                  decimals={0}
+                  onChange={(v) =>
+                    update('buildings', { ...config.buildings, window_spacing: v })
+                  }
+                />
+              </InteractiveGlassCard>
+
+              <InteractiveGlassCard className="p-5 space-y-1.5">
+                <div className="mb-3">
+                  <h3 className="font-display font-semibold text-[15px] text-ink-primary">
+                    Модули фасада, крыши и интерьеры
+                  </h3>
+                  <p className="text-[12px] text-ink-muted">
+                    Максимальная архитектурная детализация
+                  </p>
+                </div>
+
+                <GlassToggle
+                  label="Модульные фасады"
+                  description="Угловые пилястры, межэтажные пояски, рёбра и карниз"
+                  checked={config.buildings.modular_facades}
+                  onChange={(c) =>
+                    update('buildings', { ...config.buildings, modular_facades: c })
+                  }
+                />
+                <GlassToggle
+                  label="Балконы, козырьки и подоконники"
+                  description="Выступающие балконы с перилами, навес и фонарь над входом"
+                  checked={config.buildings.awnings_balconies}
+                  onChange={(c) =>
+                    update('buildings', { ...config.buildings, awnings_balconies: c })
+                  }
+                />
+                <GlassToggle
+                  label="Реальные цвета фасадов (OSM)"
+                  description="Подбор ближайшего блока по hex/названию цвета (отключите для чистого пресета)"
+                  checked={config.buildings.use_osm_colors}
+                  onChange={(c) => update('buildings', { ...config.buildings, use_osm_colors: c })}
+                />
+                <GlassToggle
+                  label="Материалы стен и крыш (OSM)"
+                  description="Кирпич, бетон, камень, медь, шифер, дерево"
+                  checked={config.buildings.use_osm_materials}
+                  onChange={(c) =>
+                    update('buildings', { ...config.buildings, use_osm_materials: c })
+                  }
+                />
+                <GlassToggle
+                  label="Сложные формы крыш"
+                  description="Двускатные с фронтонами, вальмовые, пирамиды, купола"
+                  checked={config.buildings.roof_shapes}
+                  onChange={(c) => update('buildings', { ...config.buildings, roof_shapes: c })}
+                />
+                <GlassToggle
+                  label="Окна и двери"
+                  checked={config.buildings.windows}
+                  onChange={(c) =>
+                    update('buildings', { ...config.buildings, windows: c, doors: c })
+                  }
+                />
+                <GlassToggle
+                  label="Перекрытия этажей и освещение"
+                  description="Полы и светильники внутри в стиле пресета"
+                  checked={config.buildings.interiors}
+                  onChange={(c) =>
+                    update('buildings', {
+                      ...config.buildings,
+                      interiors: c,
+                      interior_lighting: c,
+                    })
+                  }
+                />
+                <GlassToggle
+                  label="Детали на крышах"
+                  description="Парапеты, вентблоки, световые окна, террасы, дымоходы и шпили"
+                  checked={config.buildings.roof_details}
+                  onChange={(c) => update('buildings', { ...config.buildings, roof_details: c })}
+                />
+                <GlassToggle
+                  label="Фундаменты на склонах"
+                  checked={config.buildings.foundations}
+                  onChange={(c) => update('buildings', { ...config.buildings, foundations: c })}
+                />
+              </InteractiveGlassCard>
+            </div>
           </div>
         )}
 

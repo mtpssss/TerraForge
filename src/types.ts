@@ -20,6 +20,15 @@ export type McVersion =
 
 export type SelectionMode = 'rect' | 'circle' | 'polygon' | 'zone';
 
+export type BuildingPresetId =
+  | 'auto_osm'
+  | 'modern_glass'
+  | 'stalin_classic'
+  | 'brick_loft'
+  | 'nordic_panel'
+  | 'medieval_timber'
+  | 'cyber_obsidian';
+
 export interface BlockPaletteSettings {
   override_osm_materials: boolean;
   wall_block: string;
@@ -58,6 +67,7 @@ export interface GenerationConfig {
 
   buildings: {
     enabled: boolean;
+    preset: BuildingPresetId;
     height_multiplier: number;
     default_levels: number;
     meters_per_level: number;
@@ -72,6 +82,7 @@ export interface GenerationConfig {
     roof_details: boolean;
     foundations: boolean;
     awnings_balconies: boolean;
+    modular_facades: boolean;
   };
 
   roads: {

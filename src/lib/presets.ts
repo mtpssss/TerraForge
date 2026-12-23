@@ -1,4 +1,72 @@
-import { BoundingBox, GenerationConfig } from '../types';
+import { BoundingBox, BuildingPresetId, GenerationConfig } from '../types';
+
+export interface BuildingPresetMeta {
+  id: BuildingPresetId;
+  name: string;
+  tag: string;
+  description: string;
+  parts: string[];
+  swatches: [string, string, string, string, string]; // plinth, pilaster, wall, window, roof
+}
+
+export const BUILDING_PRESETS: BuildingPresetMeta[] = [
+  {
+    id: 'auto_osm',
+    name: 'Адаптивный (по OSM)',
+    tag: 'AUTO',
+    description: 'Сам подбирает архитектурный набор под каждое здание: офисы — стекло, склады — лофт, дома — классика/сканди.',
+    parts: ['Цоколь', 'Пилястры', 'Балконы', 'Карнизы', 'Смесь крыш'],
+    swatches: ['#848685', '#7a797a', '#d1b2a1', '#9a9fa5', '#36383c'],
+  },
+  {
+    id: 'modern_glass',
+    name: 'Бизнес-центр / Небоскрёб',
+    tag: 'MODERN',
+    description: 'Тёмный гранит внизу, панорамное бирюзовое остекление, белые рёбра, светящийся карниз и шпиль с маяком.',
+    parts: ['Чёрный цоколь', 'Стеклянные модули', 'Козырёк', 'LED-корона', 'Антенна'],
+    swatches: ['#2b262d', '#404246', '#d6dadc', '#4d8a98', '#383b40'],
+  },
+  {
+    id: 'stalin_classic',
+    name: 'Классика / Сталинка',
+    tag: 'CLASSIC',
+    description: 'Тёплый фасад, рустованный цоколь, песчаные пилястры, пояски этажей, балконы, медная крыша и дымоходы.',
+    parts: ['Руст', 'Пилястры', 'Пояски', 'Балконы', 'Медная крыша'],
+    swatches: ['#848685', '#e0d6aa', '#d1b2a1', '#5a5f66', '#52a284'],
+  },
+  {
+    id: 'brick_loft',
+    name: 'Кирпичный лофт',
+    tag: 'LOFT',
+    description: 'Сланцевые колонны, тёплая кирпичная кладка, высокие тёмные окна, террасы на крыше и кирпичные трубы.',
+    parts: ['Сланцевый цоколь', 'Кладка', 'Кованые балконы', 'Терраса', 'Трубы'],
+    swatches: ['#464648', '#464648', '#966153', '#383a3f', '#363638'],
+  },
+  {
+    id: 'nordic_panel',
+    name: 'Скандинавский квартал',
+    tag: 'NORDIC',
+    description: 'Светлый кальцит, тёплые еловые пилястры и балконы, подоконники и строгие двускатные крыши.',
+    parts: ['Каменная база', 'Еловые вставки', 'Подоконники', 'Балконы', 'Скаты'],
+    swatches: ['#7a797a', '#725430', '#dfe0dc', '#a4aab0', '#363638'],
+  },
+  {
+    id: 'medieval_timber',
+    name: 'Фахверк / Средневековье',
+    tag: 'TIMBER',
+    description: 'Булыжный первый этаж, балки тёмного дуба по фасаду, светлая штукатурка, черепица, фонари и дымоход.',
+    parts: ['Булыжная база', 'Балки', 'Козырёк', 'Фонари', 'Черепица'],
+    swatches: ['#737373', '#422b14', '#d1b2a1', '#d8cf84', '#8f3d2e'],
+  },
+  {
+    id: 'cyber_obsidian',
+    name: 'Обсидиановый брутализм',
+    tag: 'OBSIDIAN',
+    description: 'Монолитный чернит, сланцевая плитка, белые световые рёбра, кварцевая кромка и башенный маяк.',
+    parts: ['Монолит', 'Чёрные пилоны', 'Светящиеся полосы', 'Кварц', 'Маяк'],
+    swatches: ['#1d1c22', '#14151a', '#36363a', '#e8edf2', '#18191e'],
+  },
+];
 
 export const DEFAULT_CONFIG: GenerationConfig = {
   world_name: 'Moscow Center',
@@ -29,6 +97,7 @@ export const DEFAULT_CONFIG: GenerationConfig = {
 
   buildings: {
     enabled: true,
+    preset: 'auto_osm',
     height_multiplier: 1.0,
     default_levels: 4,
     meters_per_level: 3.4,
@@ -43,6 +112,7 @@ export const DEFAULT_CONFIG: GenerationConfig = {
     roof_details: true,
     foundations: true,
     awnings_balconies: true,
+    modular_facades: true,
   },
 
   roads: {

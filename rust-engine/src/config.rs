@@ -104,9 +104,19 @@ pub struct ElevationSettings {
     pub max_height_y: i32,          // clamp max Y (up to 319)
 }
 
+fn default_building_preset() -> String {
+    "auto_osm".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BuildingSettings {
     pub enabled: bool,
+    #[serde(default = "default_building_preset")]
+    pub preset: String, // "auto_osm", "modern_glass", "stalin_classic", "brick_loft", "nordic_panel", "medieval_timber", "cyber_obsidian"
     pub height_multiplier: f64,
     pub default_levels: u32,
     pub meters_per_level: f64,
@@ -120,7 +130,9 @@ pub struct BuildingSettings {
     pub interior_lighting: bool,
     pub roof_details: bool,         // AC units, parapets, skylights, railings
     pub foundations: bool,          // extend walls down to terrain on slopes
-    pub awnings_balconies: bool,
+    pub awnings_balconies: bool,    // balconies, canopies, lanterns, shutters
+    #[serde(default = "default_true")]
+    pub modular_facades: bool,      // assemble from pilasters, sills, belt courses, chimneys, crowns
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -4,6 +4,253 @@ use crate::palette::{roof_block_from_osm, wall_block_from_osm};
 use crate::sources::osm::{OsmBuilding, OsmData};
 use crate::world::VoxelWorld;
 
+/// Modular architectural kit — defines every structural & decorative part
+/// out of which buildings (small houses, apartments, skyscrapers, landmarks) are assembled.
+#[derive(Clone, Copy)]
+struct ArchitecturalKit {
+    plinth: &'static str,       // Ground-floor base & foundation on slopes
+    pilaster: &'static str,     // Structural corner & bay-divider columns
+    wall: &'static str,         // Primary facade wall block
+    wall_accent: &'static str,  // Secondary vertical/spandrel accent rib
+    belt_course: &'static str,  // Horizontal molding between floors
+    cornice: &'static str,      // Projecting roofline crown / trim
+    window: &'static str,       // Standard upper-floor glazing
+    window_tall: &'static str,  // Ground lobby / skyscraper glass
+    roof: &'static str,         // Primary roof surface
+    roof_trim: &'static str,    // Ridge cap / corner caps / parapet trim
+    balcony_slab: &'static str, // Projecting balcony floor slab
+    balcony_rail: &'static str, // Balcony railing
+    awning: &'static str,       // Entrance canopy slab
+    sill_slab: &'static str,    // Under-window ledge / sill
+    floor: &'static str,        // Interior floorplates
+    light: &'static str,        // Interior & entrance lighting
+    door_wood: &'static str,    // Door block prefix (e.g. "minecraft:dark_oak_door")
+    chimney: &'static str,      // Chimney stack block for pitched roofs
+    has_balconies: bool,
+    has_sills: bool,
+    curtain_wall: bool,         // Full glass bay rhythm (modern skyscrapers)
+    timber_frame: bool,         // Cross-beam facade framing (medieval)
+    default_roof: &'static str,
+    accent_glow: bool,          // Glowing roofline accent strip on tall towers
+}
+
+fn select_kit(preset: &str, b: &OsmBuilding, area_m2: f64) -> ArchitecturalKit {
+    let resolved = if preset == "auto_osm" || preset.is_empty() {
+        // Choose the most fitting architectural kit automatically from OSM building type/material
+        let key = b.building_type.as_str();
+        let mat = b.material.as_deref().unwrap_or("");
+        if mat == "glass" || matches!(key, "office" | "hotel") && area_m2 > 500.0 {
+            "modern_glass"
+        } else if mat == "brick" || matches!(key, "industrial" | "warehouse" | "factory") {
+            "brick_loft"
+        } else if matches!(key, "church" | "cathedral" | "chapel" | "civic" | "public" | "townhall" | "university") {
+            "stalin_classic"
+        } else if matches!(key, "house" | "detached" | "cabin" | "hut" | "bungalow" | "villa") {
+            if b.id % 3 == 0 { "medieval_timber" } else { "nordic_panel" }
+        } else if matches!(key, "apartments" | "residential" | "dormitory") {
+            match b.id % 4 {
+                0 => "stalin_classic",
+                1 => "nordic_panel",
+                2 => "brick_loft",
+                _ => "modern_glass",
+            }
+        } else {
+            match b.id % 3 {
+                0 => "stalin_classic",
+                1 => "nordic_panel",
+                _ => "brick_loft",
+            }
+        }
+    } else {
+        preset
+    };
+
+    match resolved {
+        "modern_glass" => ArchitecturalKit {
+            plinth: "minecraft:polished_blackstone",
+            pilaster: "minecraft:gray_concrete",
+            wall: "minecraft:white_concrete",
+            wall_accent: "minecraft:light_gray_concrete",
+            belt_course: "minecraft:gray_concrete",
+            cornice: "minecraft:smooth_quartz",
+            window: "minecraft:cyan_stained_glass",
+            window_tall: "minecraft:light_blue_stained_glass",
+            roof: "minecraft:gray_concrete",
+            roof_trim: "minecraft:smooth_stone_slab",
+            balcony_slab: "minecraft:smooth_quartz_slab",
+            balcony_rail: "minecraft:iron_bars",
+            awning: "minecraft:smooth_stone_slab",
+            sill_slab: "minecraft:smooth_stone_slab",
+            floor: "minecraft:light_gray_concrete",
+            light: "minecraft:sea_lantern",
+            door_wood: "minecraft:iron_door",
+            chimney: "minecraft:gray_concrete",
+            has_balconies: false,
+            has_sills: false,
+            curtain_wall: true,
+            timber_frame: false,
+            default_roof: "flat",
+            accent_glow: true,
+        },
+        "stalin_classic" => ArchitecturalKit {
+            plinth: "minecraft:polished_andesite",
+            pilaster: "minecraft:smooth_sandstone",
+            wall: "minecraft:white_terracotta",
+            wall_accent: "minecraft:calcite",
+            belt_course: "minecraft:smooth_stone",
+            cornice: "minecraft:chiseled_stone_bricks",
+            window: "minecraft:gray_stained_glass",
+            window_tall: "minecraft:light_gray_stained_glass",
+            roof: "minecraft:oxidized_copper",
+            roof_trim: "minecraft:deepslate_tile_slab",
+            balcony_slab: "minecraft:smooth_stone_slab",
+            balcony_rail: "minecraft:iron_bars",
+            awning: "minecraft:polished_andesite_slab",
+            sill_slab: "minecraft:smooth_sandstone_slab",
+            floor: "minecraft:oak_planks",
+            light: "minecraft:ochre_froglight",
+            door_wood: "minecraft:dark_oak_door",
+            chimney: "minecraft:stone_bricks",
+            has_balconies: true,
+            has_sills: true,
+            curtain_wall: false,
+            timber_frame: false,
+            default_roof: "hipped",
+            accent_glow: false,
+        },
+        "brick_loft" => ArchitecturalKit {
+            plinth: "minecraft:deepslate_bricks",
+            pilaster: "minecraft:deepslate_bricks",
+            wall: "minecraft:bricks",
+            wall_accent: "minecraft:terracotta",
+            belt_course: "minecraft:stone_bricks",
+            cornice: "minecraft:deepslate_tiles",
+            window: "minecraft:gray_stained_glass",
+            window_tall: "minecraft:black_stained_glass",
+            roof: "minecraft:deepslate_tiles",
+            roof_trim: "minecraft:deepslate_tile_slab",
+            balcony_slab: "minecraft:deepslate_brick_slab",
+            balcony_rail: "minecraft:iron_bars",
+            awning: "minecraft:dark_oak_slab",
+            sill_slab: "minecraft:stone_brick_slab",
+            floor: "minecraft:spruce_planks",
+            light: "minecraft:lantern",
+            door_wood: "minecraft:spruce_door",
+            chimney: "minecraft:bricks",
+            has_balconies: true,
+            has_sills: true,
+            curtain_wall: false,
+            timber_frame: false,
+            default_roof: "flat",
+            accent_glow: false,
+        },
+        "nordic_panel" => ArchitecturalKit {
+            plinth: "minecraft:stone_bricks",
+            pilaster: "minecraft:spruce_planks",
+            wall: "minecraft:calcite",
+            wall_accent: "minecraft:light_gray_concrete",
+            belt_course: "minecraft:spruce_planks",
+            cornice: "minecraft:white_concrete",
+            window: "minecraft:light_gray_stained_glass",
+            window_tall: "minecraft:glass",
+            roof: "minecraft:deepslate_tiles",
+            roof_trim: "minecraft:spruce_slab",
+            balcony_slab: "minecraft:spruce_slab",
+            balcony_rail: "minecraft:spruce_fence",
+            awning: "minecraft:spruce_slab",
+            sill_slab: "minecraft:spruce_slab",
+            floor: "minecraft:birch_planks",
+            light: "minecraft:lantern",
+            door_wood: "minecraft:spruce_door",
+            chimney: "minecraft:cobblestone",
+            has_balconies: true,
+            has_sills: true,
+            curtain_wall: false,
+            timber_frame: false,
+            default_roof: "gabled",
+            accent_glow: false,
+        },
+        "medieval_timber" => ArchitecturalKit {
+            plinth: "minecraft:cobblestone",
+            pilaster: "minecraft:dark_oak_log",
+            wall: "minecraft:white_terracotta",
+            wall_accent: "minecraft:calcite",
+            belt_course: "minecraft:dark_oak_planks",
+            cornice: "minecraft:dark_oak_planks",
+            window: "minecraft:glass",
+            window_tall: "minecraft:yellow_stained_glass",
+            roof: "minecraft:red_terracotta",
+            roof_trim: "minecraft:dark_oak_slab",
+            balcony_slab: "minecraft:dark_oak_slab",
+            balcony_rail: "minecraft:dark_oak_fence",
+            awning: "minecraft:dark_oak_slab",
+            sill_slab: "minecraft:spruce_slab",
+            floor: "minecraft:oak_planks",
+            light: "minecraft:lantern",
+            door_wood: "minecraft:dark_oak_door",
+            chimney: "minecraft:cobblestone",
+            has_balconies: true,
+            has_sills: true,
+            curtain_wall: false,
+            timber_frame: true,
+            default_roof: "gabled",
+            accent_glow: false,
+        },
+        "cyber_obsidian" => ArchitecturalKit {
+            plinth: "minecraft:polished_blackstone",
+            pilaster: "minecraft:black_concrete",
+            wall: "minecraft:deepslate_tiles",
+            wall_accent: "minecraft:gray_concrete",
+            belt_course: "minecraft:black_concrete",
+            cornice: "minecraft:smooth_quartz",
+            window: "minecraft:gray_stained_glass",
+            window_tall: "minecraft:white_stained_glass",
+            roof: "minecraft:black_concrete",
+            roof_trim: "minecraft:polished_blackstone_slab",
+            balcony_slab: "minecraft:polished_blackstone_slab",
+            balcony_rail: "minecraft:iron_bars",
+            awning: "minecraft:polished_blackstone_slab",
+            sill_slab: "minecraft:polished_blackstone_slab",
+            floor: "minecraft:polished_blackstone",
+            light: "minecraft:sea_lantern",
+            door_wood: "minecraft:iron_door",
+            chimney: "minecraft:black_concrete",
+            has_balconies: false,
+            has_sills: false,
+            curtain_wall: true,
+            timber_frame: false,
+            default_roof: "flat",
+            accent_glow: true,
+        },
+        _ => ArchitecturalKit {
+            plinth: "minecraft:polished_andesite",
+            pilaster: "minecraft:stone_bricks",
+            wall: "minecraft:white_terracotta",
+            wall_accent: "minecraft:light_gray_concrete",
+            belt_course: "minecraft:smooth_stone",
+            cornice: "minecraft:smooth_stone",
+            window: "minecraft:light_gray_stained_glass",
+            window_tall: "minecraft:gray_stained_glass",
+            roof: "minecraft:deepslate_tiles",
+            roof_trim: "minecraft:smooth_stone_slab",
+            balcony_slab: "minecraft:smooth_stone_slab",
+            balcony_rail: "minecraft:iron_bars",
+            awning: "minecraft:smooth_stone_slab",
+            sill_slab: "minecraft:smooth_stone_slab",
+            floor: "minecraft:oak_planks",
+            light: "minecraft:sea_lantern",
+            door_wood: "minecraft:dark_oak_door",
+            chimney: "minecraft:bricks",
+            has_balconies: true,
+            has_sills: true,
+            curtain_wall: false,
+            timber_frame: false,
+            default_roof: "hipped",
+            accent_glow: false,
+        },
+    }
+}
+
 /// Shoelace formula for polygon area in square blocks
 fn polygon_area_blocks(poly: &[(f64, f64)]) -> f64 {
     let n = poly.len();
@@ -49,11 +296,7 @@ fn floor_height_for_type(btype: &str, buse: Option<&str>, default_mpl: f64) -> f
 }
 
 /// Infer realistic number of levels when OSM lacks explicit height & building:levels
-fn infer_levels_from_type_and_area(
-    b: &OsmBuilding,
-    area_m2: f64,
-    default_levels: u32,
-) -> f64 {
+fn infer_levels_from_type_and_area(b: &OsmBuilding, area_m2: f64, default_levels: u32) -> f64 {
     let key = if b.building_type != "yes" {
         b.building_type.as_str()
     } else {
@@ -63,8 +306,7 @@ fn infer_levels_from_type_and_area(
 
     match key {
         "garage" | "garages" | "shed" | "kiosk" | "hut" | "cabin" | "carport" | "outbuilding"
-        | "greenhouse" | "roof" | "service" => 1.0,
-        "bunker" => 1.0,
+        | "greenhouse" | "roof" | "service" | "bunker" => 1.0,
         "house" | "detached" | "semidetached_house" | "bungalow" | "terrace" => {
             if area_m2 > 140.0 { 2.0 } else if area_m2 > 80.0 && jitter > 0.35 { 2.0 } else { 1.0 }
         }
@@ -104,7 +346,6 @@ fn infer_levels_from_type_and_area(
         "silo" => 3.5,
         "train_station" | "sports_hall" | "stadium" | "grandstand" => 1.8,
         _ => {
-            // Generic "building=yes": scale sensibly by footprint size
             if area_m2 < 45.0 {
                 1.0
             } else if area_m2 < 120.0 {
@@ -118,8 +359,8 @@ fn infer_levels_from_type_and_area(
     }
 }
 
-/// Infer authentic roof shape when OSM doesn't specify roof:shape (avoids turning everything flat!)
-fn infer_roof_shape(b: &OsmBuilding, area_m2: f64, default_style: &str) -> String {
+/// Infer authentic roof shape when OSM doesn't specify roof:shape
+fn infer_roof_shape(b: &OsmBuilding, area_m2: f64, default_style: &str, kit_default: &str) -> String {
     if b.has_explicit_roof_shape {
         return b.roof_shape.clone();
     }
@@ -137,19 +378,20 @@ fn infer_roof_shape(b: &OsmBuilding, area_m2: f64, default_style: &str) -> Strin
         "garage" | "garages" | "industrial" | "warehouse" | "hangar" => {
             if h < 45 { "gabled" } else { "flat" }.to_string()
         }
-        "office" | "commercial" | "mall" | "supermarket" => "flat".to_string(),
+        "office" | "commercial" | "mall" | "supermarket" => kit_default.to_string(),
         "apartments" | "residential" | "dormitory" => {
-            if h < 45 {
+            if kit_default == "flat" && h >= 55 {
+                "flat"
+            } else if h < 48 {
                 "hipped"
-            } else if h < 75 {
+            } else if h < 78 {
                 "gabled"
             } else {
-                "flat"
+                kit_default
             }
             .to_string()
         }
         _ => {
-            // Generic "building=yes" — rich mix so neighborhoods never look flat and lifeless!
             if area_m2 < 240.0 {
                 if h < 60 { "gabled" } else { "hipped" }.to_string()
             } else if area_m2 < 750.0 {
@@ -158,15 +400,22 @@ fn infer_roof_shape(b: &OsmBuilding, area_m2: f64, default_style: &str) -> Strin
                 } else if h < 78 {
                     "gabled"
                 } else {
-                    "flat"
+                    kit_default
                 }
                 .to_string()
             } else if h < 35 {
                 "hipped".to_string()
             } else {
-                "flat".to_string()
+                kit_default.to_string()
             }
         }
+    }
+}
+
+#[inline]
+fn set_if_air(world: &mut VoxelWorld, x: i32, y: i32, z: i32, bid: u16) {
+    if world.in_bounds(x, y, z) && world.get_block_id(x, y, z) == 0 {
+        world.set_block_id(x, y, z, bid);
     }
 }
 
@@ -176,40 +425,13 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
     }
 
     let scale = cfg.scale_meters_per_block.max(0.25);
-    let glass_id = if !cfg.palette.window_block.is_empty() && cfg.palette.window_block != "auto" {
-        world.intern_block(&cfg.palette.window_block)
-    } else {
-        world.intern_block("minecraft:light_gray_stained_glass")
-    };
-    let tinted_glass_id = if cfg.palette.override_osm_materials && cfg.palette.window_block != "auto" {
-        glass_id
-    } else {
-        world.intern_block("minecraft:gray_stained_glass")
-    };
-    let modern_glass_id = if cfg.palette.override_osm_materials && cfg.palette.window_block != "auto" {
-        glass_id
-    } else {
-        world.intern_block("minecraft:cyan_stained_glass")
-    };
-    let floor_id = if !cfg.palette.floor_block.is_empty() && cfg.palette.floor_block != "auto" {
-        world.intern_block(&cfg.palette.floor_block)
-    } else {
-        world.intern_block("minecraft:oak_planks")
-    };
-    let light_id = world.intern_block("minecraft:sea_lantern");
-    let plinth_id = if !cfg.palette.plinth_block.is_empty() && cfg.palette.plinth_block != "auto" {
-        world.intern_block(&cfg.palette.plinth_block)
-    } else {
-        world.intern_block("minecraft:polished_andesite")
-    };
-    let cornice_id = world.intern_block("minecraft:smooth_stone");
-    let pilaster_id = world.intern_block("minecraft:stone_bricks");
-    let door_lower_id = world.intern_block("minecraft:dark_oak_door[half=lower]");
-    let door_upper_id = world.intern_block("minecraft:dark_oak_door[half=upper]");
-    let parapet_id = world.intern_block("minecraft:smooth_stone_slab");
     let ac_id = world.intern_block("minecraft:polished_andesite");
     let skylight_id = world.intern_block("minecraft:glass");
     let spire_id = world.intern_block("minecraft:iron_bars");
+    let lantern_id = world.intern_block("minecraft:lantern");
+    let sea_lantern_id = world.intern_block("minecraft:sea_lantern");
+    let terrace_deck_id = world.intern_block("minecraft:oak_planks");
+    let terrace_rail_id = world.intern_block("minecraft:oak_fence");
     let air_id = 0u16;
 
     // Pass 1: Collect known heights from explicitly tagged buildings for spatial neighbor inference
@@ -235,8 +457,9 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         .collect();
 
     let neighbor_radius_sq = (85.0 / scale).powi(2);
+    let custom_preset_forced = cfg.buildings.preset != "auto_osm" && !cfg.buildings.preset.is_empty();
 
-    // Pass 2: Build each building with smart resolved height & architectural details
+    // Pass 2: Assemble every building from modular architectural parts!
     for b in &osm.buildings {
         let (min_x, min_z, max_x, max_z) = polygon_bbox(&b.polygon);
         let x0 = (min_x.floor() as i32).max(0);
@@ -247,7 +470,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             continue;
         }
 
-        // Compute ground base Y using median of footprint elevations (prevents floating on slopes)
+        // Collect footprint minus inner courtyard holes
         let mut elevs: Vec<i32> = Vec::new();
         let mut low_y = i32::MAX;
         let mut footprint = Vec::new();
@@ -272,25 +495,97 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         let base_y = elevs[elevs.len() / 2];
 
         let area_m2 = polygon_area_blocks(&b.polygon) * scale * scale;
+        let kit = select_kit(&cfg.buildings.preset, b, area_m2);
+
+        // Intern all modular block parts for this building's architectural kit
+        let plinth_id = if cfg.palette.override_osm_materials && cfg.palette.plinth_block != "auto" {
+            world.intern_block(&cfg.palette.plinth_block)
+        } else {
+            world.intern_block(kit.plinth)
+        };
+        let pilaster_id = world.intern_block(kit.pilaster);
+        let belt_id = world.intern_block(kit.belt_course);
+        let cornice_id = world.intern_block(kit.cornice);
+        let wall_accent_id = world.intern_block(kit.wall_accent);
+        let roof_trim_id = world.intern_block(kit.roof_trim);
+        let balcony_slab_id = world.intern_block(kit.balcony_slab);
+        let balcony_rail_id = world.intern_block(kit.balcony_rail);
+        let awning_id = world.intern_block(kit.awning);
+        let sill_slab_id = world.intern_block(kit.sill_slab);
+        let chimney_id = world.intern_block(kit.chimney);
+        let floor_id = if cfg.palette.override_osm_materials && cfg.palette.floor_block != "auto" {
+            world.intern_block(&cfg.palette.floor_block)
+        } else {
+            world.intern_block(kit.floor)
+        };
+        let light_id = world.intern_block(kit.light);
+
+        // Wall & Roof respect: 1) palette force override, 2) explicit building preset, 3) OSM tags, 4) kit defaults
+        let wall_name: &str = if cfg.palette.override_osm_materials
+            && cfg.palette.wall_block != "auto"
+            && !cfg.palette.wall_block.is_empty()
+        {
+            cfg.palette.wall_block.as_str()
+        } else if custom_preset_forced && !cfg.buildings.use_osm_colors {
+            kit.wall
+        } else if b.material.is_some() || b.color.is_some() {
+            wall_block_from_osm(
+                if cfg.buildings.use_osm_materials { b.material.as_deref() } else { None },
+                if cfg.buildings.use_osm_colors { b.color.as_deref() } else { None },
+                b.id,
+            )
+        } else if cfg.palette.wall_block != "auto" && !cfg.palette.wall_block.is_empty() {
+            cfg.palette.wall_block.as_str()
+        } else {
+            kit.wall
+        };
+
+        let roof_name: &str = if cfg.palette.override_osm_materials
+            && cfg.palette.roof_block != "auto"
+            && !cfg.palette.roof_block.is_empty()
+        {
+            cfg.palette.roof_block.as_str()
+        } else if custom_preset_forced && !cfg.buildings.use_osm_colors {
+            kit.roof
+        } else if b.roof_material.is_some() || b.roof_color.is_some() {
+            roof_block_from_osm(
+                if cfg.buildings.use_osm_materials { b.roof_material.as_deref() } else { None },
+                if cfg.buildings.use_osm_colors { b.roof_color.as_deref() } else { None },
+                b.id.wrapping_add(7),
+            )
+        } else if cfg.palette.roof_block != "auto" && !cfg.palette.roof_block.is_empty() {
+            cfg.palette.roof_block.as_str()
+        } else {
+            kit.roof
+        };
+
+        let wall_id = world.intern_block(wall_name);
+        let roof_id = world.intern_block(roof_name);
+
+        let win_id = if cfg.palette.override_osm_materials && cfg.palette.window_block != "auto" {
+            world.intern_block(&cfg.palette.window_block)
+        } else {
+            world.intern_block(kit.window)
+        };
+        let win_tall_id = if cfg.palette.override_osm_materials && cfg.palette.window_block != "auto" {
+            win_id
+        } else {
+            world.intern_block(kit.window_tall)
+        };
+
+        // Smart multi-signal height resolution
         let floor_h_m = floor_height_for_type(
             &b.building_type,
             b.building_use.as_deref(),
             cfg.buildings.meters_per_level,
         );
-
-        // Smart multi-signal height resolution
         let height_m = if b.height_m > 0.5 {
-            // Priority 1: Explicit OSM height tag
             b.height_m
         } else if b.levels > 0 {
-            // Priority 2: Explicit building:levels * type-aware floor height + attic levels
             b.levels as f64 * floor_h_m + b.roof_levels as f64 * 2.6
         } else {
-            // Priority 3: Type + footprint area heuristic
             let type_est =
                 infer_levels_from_type_and_area(b, area_m2, cfg.buildings.default_levels) * floor_h_m;
-
-            // Priority 4: Blend with nearby buildings with known heights (for generic "yes" buildings)
             if b.building_type == "yes" && !known_heights.is_empty() {
                 let (bcx, bcz) = polygon_center(&b.polygon);
                 let mut w_sum = 0.0;
@@ -304,9 +599,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     }
                 }
                 if w_sum > 0.0 {
-                    let neighbor_avg = h_sum / w_sum;
-                    // Smooth blend so nearby skyscrapers lift untagged buildings naturally
-                    type_est * 0.35 + neighbor_avg * 0.65
+                    type_est * 0.35 + (h_sum / w_sum) * 0.65
                 } else {
                     type_est
                 }
@@ -320,45 +613,6 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             .clamp(3.0, 180.0) as i32;
         let level_h = (floor_h_m / scale).round().clamp(3.0, 7.0) as i32;
 
-        let wall_name: &str = if cfg.palette.override_osm_materials
-            && cfg.palette.wall_block != "auto"
-            && !cfg.palette.wall_block.is_empty()
-        {
-            cfg.palette.wall_block.as_str()
-        } else if b.material.is_none()
-            && b.color.is_none()
-            && cfg.palette.wall_block != "auto"
-            && !cfg.palette.wall_block.is_empty()
-        {
-            cfg.palette.wall_block.as_str()
-        } else {
-            wall_block_from_osm(
-                if cfg.buildings.use_osm_materials { b.material.as_deref() } else { None },
-                if cfg.buildings.use_osm_colors { b.color.as_deref() } else { None },
-                b.id,
-            )
-        };
-        let roof_name: &str = if cfg.palette.override_osm_materials
-            && cfg.palette.roof_block != "auto"
-            && !cfg.palette.roof_block.is_empty()
-        {
-            cfg.palette.roof_block.as_str()
-        } else if b.roof_material.is_none()
-            && b.roof_color.is_none()
-            && cfg.palette.roof_block != "auto"
-            && !cfg.palette.roof_block.is_empty()
-        {
-            cfg.palette.roof_block.as_str()
-        } else {
-            roof_block_from_osm(
-                if cfg.buildings.use_osm_materials { b.roof_material.as_deref() } else { None },
-                if cfg.buildings.use_osm_colors { b.roof_color.as_deref() } else { None },
-                b.id.wrapping_add(7),
-            )
-        };
-        let wall_id = world.intern_block(wall_name);
-        let roof_id = world.intern_block(roof_name);
-
         let min_h_effective = if b.min_height_m > 0.1 {
             b.min_height_m
         } else {
@@ -366,26 +620,18 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         };
         let min_y_off = ((min_h_effective / scale).round() as i32).max(0);
         let start_y = base_y + 1 + min_y_off;
-        let top_y = (start_y + wall_h - 1).min(310);
+        let top_y = (start_y + wall_h - 1).min(308);
 
-        let resolved_roof = infer_roof_shape(b, area_m2, &cfg.palette.default_roof_style);
-        let is_modern_glass = matches!(b.building_type.as_str(), "office" | "hotel")
-            && b.material.as_deref() == Some("glass");
+        let resolved_roof = infer_roof_shape(b, area_m2, &cfg.palette.default_roof_style, kit.default_roof);
         let is_windowless = matches!(
             b.building_type.as_str(),
             "garage" | "garages" | "shed" | "silo" | "bunker"
         );
         let is_retail = matches!(b.building_type.as_str(), "retail" | "commercial" | "mall");
-        let is_tall_tower = wall_h >= 24;
-        let win_block = if is_modern_glass {
-            modern_glass_id
-        } else if is_tall_tower || matches!(b.building_type.as_str(), "office" | "hotel") {
-            tinted_glass_id
-        } else {
-            glass_id
-        };
+        let is_tall_tower = wall_h >= 20;
+        let modular = cfg.buildings.modular_facades;
 
-        // Quick lookup mask for perimeter detection
+        // Footprint lookup mask
         let fw = (x1 - x0 + 1) as usize;
         let fl = (z1 - z0 + 1) as usize;
         let mut inside = vec![false; fw * fl];
@@ -405,7 +651,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         let half_span_x = ((x1 - x0) as f64 * 0.5).max(1.0);
         let half_span_z = ((z1 - z0) as f64 * 0.5).max(1.0);
 
-        // Pick a guaranteed real perimeter edge block for the entrance door
+        // Pick a guaranteed real perimeter edge block for the main entrance
         let mut door_pos: Option<(i32, i32)> = None;
         if cfg.buildings.doors && footprint.len() >= 12 {
             let mut best_dist = i64::MAX;
@@ -413,7 +659,9 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 let is_s_edge = !is_in(x, z + 1);
                 let is_e = !is_in(x - 1, z) || !is_in(x + 1, z) || !is_in(x, z - 1) || is_s_edge;
                 if is_e {
-                    let score = ((x - cx) as i64).pow(2) + ((z - z1) as i64).pow(2) + if is_s_edge { 0 } else { 500 };
+                    let score = ((x - cx) as i64).pow(2)
+                        + ((z - z1) as i64).pow(2)
+                        + if is_s_edge { 0 } else { 500 };
                     if score < best_dist {
                         best_dist = score;
                         door_pos = Some((x, z));
@@ -422,6 +670,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             }
         }
 
+        // Assemble each column from modular facade/roof/interior/detail pieces
         for &(x, z) in &footprint {
             let out_w = !is_in(x - 1, z);
             let out_e = !is_in(x + 1, z);
@@ -431,7 +680,18 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             let is_corner = (out_w || out_e) && (out_n || out_s);
             let is_ns_wall = out_n || out_s;
 
-            // Solid foundation down to terrain on slopes
+            // Outward normal for projecting balconies, sills, awnings & door facing
+            let (nx, nz, facing) = if out_s {
+                (0, 1, "south")
+            } else if out_n {
+                (0, -1, "north")
+            } else if out_e {
+                (1, 0, "east")
+            } else {
+                (-1, 0, "west")
+            };
+
+            // 1. Solid foundation down to terrain on slopes
             if cfg.buildings.foundations && low_y < base_y {
                 let sy = world.get_surface_y(x, z);
                 for y in sy..start_y {
@@ -440,72 +700,136 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             }
 
             if is_edge {
-                let win_step = if is_modern_glass {
+                let win_step = if kit.curtain_wall {
                     2
                 } else {
                     cfg.buildings.window_spacing.max(2) as i32
                 };
-                // Properly aligned orthogonal window grid (NO diagonal zebra stripes!)
                 let coord_along = if is_ns_wall { x - x0 } else { z - z0 };
-                let is_win_col = !is_corner && (coord_along.rem_euclid(win_step) == 1);
+                // Intermediate bay divider pilaster on wide facades (gives big buildings rich vertical rhythm!)
+                let is_bay_rib = modular && !is_corner && !is_windowless && (coord_along.rem_euclid(win_step * 2) == 0);
+                let is_win_col = !is_corner && !is_bay_rib && (coord_along.rem_euclid(win_step) == 1);
                 let is_door_col = door_pos == Some((x, z));
 
                 for y in start_y..=top_y {
                     let rel_y = y - start_y;
-                    let is_floor_band = rel_y % level_h == 0;
+                    let floor_idx = rel_y / level_h;
+                    let in_floor_y = rel_y % level_h;
+                    let is_floor_band = in_floor_y == 0;
 
+                    // Entrance door + canopy + flanking lantern
                     if is_door_col && (rel_y == 0 || rel_y == 1) {
-                        let facing = if out_s {
-                            "south"
-                        } else if out_n {
-                            "north"
-                        } else if out_e {
-                            "east"
-                        } else {
-                            "west"
-                        };
                         let half = if rel_y == 0 { "lower" } else { "upper" };
-                        let door_str = format!("minecraft:dark_oak_door[facing={facing},half={half}]");
-                        let _ = (door_lower_id, door_upper_id);
+                        let door_str = format!("{}[facing={facing},half={half}]", kit.door_wood);
                         world.set_block(x, y, z, &door_str);
+                        if cfg.buildings.awnings_balconies && rel_y == 1 {
+                            set_if_air(world, x + nx, start_y + 2, z + nz, awning_id);
+                            set_if_air(world, x + nx - nz, start_y + 2, z + nz + nx, awning_id);
+                            set_if_air(world, x + nx + nz, start_y + 2, z + nz - nx, awning_id);
+                            set_if_air(world, x + nx - nz, start_y + 3, z + nz + nx, lantern_id);
+                        }
                         continue;
                     }
 
-                    // Structural corner pilasters for crisp architectural definition
-                    if is_corner && wall_h >= 6 && !is_modern_glass {
+                    // 2. Structural Corner Pilasters
+                    if modular && is_corner && wall_h >= 4 {
                         world.set_block_id(
                             x,
                             y,
                             z,
-                            if rel_y == 0 || y == top_y { plinth_id } else { pilaster_id },
+                            if rel_y == 0 {
+                                plinth_id
+                            } else if y == top_y {
+                                cornice_id
+                            } else {
+                                pilaster_id
+                            },
                         );
                         continue;
                     }
 
-                    // Ground-floor stone plinth & top cornice band for taller buildings
-                    if rel_y == 0 && wall_h >= 5 && !is_retail {
+                    // 3. Ground-floor Rusticated Plinth / Storefront
+                    if rel_y == 0 && wall_h >= 4 && !is_retail {
                         world.set_block_id(x, y, z, plinth_id);
                         continue;
                     }
-                    if y == top_y && wall_h >= 8 && resolved_roof == "flat" {
-                        world.set_block_id(x, y, z, cornice_id);
+
+                    // 4. Roofline Cornice & Glow Crown on Modern/Cyber towers
+                    if modular && y == top_y && wall_h >= 6 {
+                        if kit.accent_glow && is_tall_tower && is_win_col {
+                            world.set_block_id(x, y, z, sea_lantern_id);
+                        } else {
+                            world.set_block_id(x, y, z, cornice_id);
+                        }
                         continue;
                     }
 
-                    // Clean window row height inside each floor
-                    let in_window_row = if level_h >= 4 {
-                        (rel_y % level_h) >= 1 && (rel_y % level_h) <= (level_h - 2)
-                    } else {
-                        (rel_y % level_h) == 1
-                    };
+                    // 5. Horizontal Belt Course / Timber Frame Beam between floors
+                    if modular && is_floor_band && rel_y > 0 {
+                        world.set_block_id(
+                            x,
+                            y,
+                            z,
+                            if kit.timber_frame { pilaster_id } else { belt_id },
+                        );
+                        continue;
+                    }
 
+                    // 6. Vertical Bay Divider Rib / Accent Strip
+                    if is_bay_rib && (kit.timber_frame || kit.curtain_wall || (wall_h >= 10 && coord_along.rem_euclid(win_step * 3) == 0)) {
+                        world.set_block_id(
+                            x,
+                            y,
+                            z,
+                            if kit.timber_frame { pilaster_id } else { wall_accent_id },
+                        );
+                        continue;
+                    }
+
+                    // 7. Window Glazing Module
+                    let in_window_row = if level_h >= 4 {
+                        in_floor_y >= 1 && in_floor_y <= (level_h - 2)
+                    } else {
+                        in_floor_y == 1
+                    };
+                    let ground_storefront = is_retail && floor_idx == 0 && !is_corner && in_floor_y >= 1;
                     let use_glass = cfg.buildings.windows
                         && !is_windowless
-                        && !is_floor_band
                         && rel_y >= 1
                         && rel_y < wall_h - 1
-                        && ((is_win_col && in_window_row) || (is_retail && !is_corner && rel_y < level_h));
-                    world.set_block_id(x, y, z, if use_glass { win_block } else { wall_id });
+                        && ((is_win_col && in_window_row) || ground_storefront);
+
+                    if use_glass {
+                        world.set_block_id(
+                            x,
+                            y,
+                            z,
+                            if floor_idx == 0 || is_tall_tower { win_tall_id } else { win_id },
+                        );
+                        // Exterior projecting window sill (only on safe air)
+                        if cfg.buildings.awnings_balconies && kit.has_sills && in_floor_y == 1 && !is_door_col {
+                            set_if_air(world, x + nx, y - 1, z + nz, sill_slab_id);
+                        }
+                    } else {
+                        world.set_block_id(x, y, z, wall_id);
+                    }
+                }
+
+                // 8. Projecting Balconies on upper floors (safe air-only placement!)
+                if cfg.buildings.awnings_balconies
+                    && kit.has_balconies
+                    && !is_corner
+                    && !is_windowless
+                    && wall_h >= level_h * 2 + 2
+                    && (coord_along.rem_euclid(win_step * 3) == 1)
+                    && (hash2d(x, z, b.id) % 2 == 0)
+                {
+                    let mut fl_y = start_y + level_h;
+                    while fl_y + 2 < top_y {
+                        set_if_air(world, x + nx, fl_y, z + nz, balcony_slab_id);
+                        set_if_air(world, x + nx, fl_y + 1, z + nz, balcony_rail_id);
+                        fl_y += level_h;
+                    }
                 }
             } else if cfg.buildings.interiors {
                 for y in start_y..=top_y {
@@ -523,7 +847,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 }
             }
 
-            // Roof generation
+            // 9. Detailed Modular Roof Assembly
             let roof_y = top_y + 1;
             if cfg.buildings.roof_shapes {
                 let dx = (x as f64 - cx_f).abs() / half_span_x;
@@ -536,21 +860,19 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         let d = if along_x { dz } else { dx };
                         let is_gable_end = if along_x { out_w || out_e } else { out_n || out_s };
                         let extra = ((1.0 - d) * rh as f64).round() as i32;
-                        let top_ry = (roof_y + extra).min(315);
+                        let top_ry = (roof_y + extra).min(314);
                         if is_gable_end && top_ry > roof_y {
-                            // Keep authentic triangular gable end wall with roof cap on top!
                             for ry in roof_y..top_ry {
                                 world.set_block_id(x, ry, z, wall_id);
                             }
-                            world.set_block_id(x, top_ry, z, roof_id);
+                            world.set_block_id(x, top_ry, z, roof_trim_id);
                         } else {
-                            // Hollow attic under sloped roof cap
                             if top_ry > roof_y {
                                 for ry in roof_y..top_ry {
                                     world.set_block_id(x, ry, z, air_id);
                                 }
                             }
-                            world.set_block_id(x, top_ry, z, roof_id);
+                            world.set_block_id(x, top_ry, z, if extra >= rh - 1 { roof_trim_id } else { roof_id });
                             if top_ry > roof_y {
                                 world.set_block_id(x, top_ry - 1, z, roof_id);
                             }
@@ -559,20 +881,25 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     "hipped" | "pyramidal" => {
                         let d = dx.max(dz);
                         let extra = ((1.0 - d) * rh as f64).round() as i32;
-                        let top_ry = (roof_y + extra).min(315);
+                        let top_ry = (roof_y + extra).min(314);
                         if top_ry > roof_y + 1 {
                             for ry in roof_y..(top_ry - 1) {
                                 world.set_block_id(x, ry, z, air_id);
                             }
                         }
                         for ry in (top_ry - 1).max(roof_y)..=top_ry {
-                            world.set_block_id(x, ry, z, roof_id);
+                            world.set_block_id(
+                                x,
+                                ry,
+                                z,
+                                if ry == top_ry && extra >= rh - 1 { roof_trim_id } else { roof_id },
+                            );
                         }
                     }
                     "dome" => {
                         let r2 = dx * dx + dz * dz;
                         let extra = ((1.0 - r2).max(0.0).sqrt() * rh as f64).round() as i32;
-                        let top_ry = (roof_y + extra).min(315);
+                        let top_ry = (roof_y + extra).min(314);
                         if top_ry > roof_y + 1 {
                             for ry in roof_y..(top_ry - 1) {
                                 world.set_block_id(x, ry, z, air_id);
@@ -583,13 +910,21 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         }
                     }
                     _ => {
-                        // Flat roof with clean perimeter parapet, skylights & grouped HVAC units
+                        // Flat roof with parapet, corner caps, skylights, HVAC & optional rooftop terrace
                         world.set_block_id(x, roof_y, z, roof_id);
                         if cfg.buildings.roof_details {
                             if is_corner {
-                                world.set_block_id(x, roof_y + 1, z, cornice_id);
+                                world.set_block_id(x, roof_y + 1, z, if kit.accent_glow && is_tall_tower { sea_lantern_id } else { cornice_id });
                             } else if is_edge {
-                                world.set_block_id(x, roof_y + 1, z, parapet_id);
+                                world.set_block_id(x, roof_y + 1, z, roof_trim_id);
+                            } else if fw > 16 && fl > 16 && (x - x0) >= 4 && (x1 - x) >= 4 && (z - z0) >= 4 && (z1 - z) >= 4 && !kit.curtain_wall && b.id % 3 == 0 {
+                                // Cozy rooftop terrace on select wide residential/loft roofs
+                                world.set_block_id(x, roof_y, z, terrace_deck_id);
+                                if (x - x0) == 4 || (x1 - x) == 4 || (z - z0) == 4 || (z1 - z) == 4 {
+                                    world.set_block_id(x, roof_y + 1, z, terrace_rail_id);
+                                } else if (x - x0) % 6 == 0 && (z - z0) % 6 == 0 {
+                                    world.set_block_id(x, roof_y + 1, z, lantern_id);
+                                }
                             } else if (x - x0) % 9 >= 4 && (x - x0) % 9 <= 5 && (z - z0) % 9 >= 4 && (z - z0) % 9 <= 5 && fw > 12 && fl > 12 {
                                 world.set_block_id(x, roof_y + 1, z, ac_id);
                             } else if hash2d(x / 3, z / 3, b.id) % 29 == 0 && (x - x0) > 2 && (x1 - x) > 2 && (z - z0) > 2 && (z1 - z) > 2 {
@@ -603,16 +938,38 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             }
         }
 
-        // Add subtle spire finial on churches, cathedrals, mosques, towers
+        // Chimney on pitched residential/classic/medieval roofs
+        if cfg.buildings.roof_details
+            && matches!(resolved_roof.as_str(), "gabled" | "hipped")
+            && fw >= 7
+            && fl >= 7
+            && (hash2d(x0, z0, b.id) % 2 == 0)
+        {
+            let ch_x = x0 + 2;
+            let ch_z = z0 + 2;
+            if is_in(ch_x, ch_z) {
+                let (top_ch, _) = world.highest_solid_y(ch_x, ch_z);
+                for dy in 1..=3 {
+                    world.set_block_id(ch_x, (top_ch + dy).min(316), ch_z, chimney_id);
+                }
+            }
+        }
+
+        // Spire finial / communication mast on landmarks & tall towers
+        let sx = cx_f.round() as i32;
+        let sz = cz_f.round() as i32;
         if matches!(
             b.building_type.as_str(),
             "church" | "cathedral" | "mosque" | "tower" | "water_tower"
-        ) {
-            let sx = cx_f.round() as i32;
-            let sz = cz_f.round() as i32;
+        ) || (is_tall_tower && kit.accent_glow)
+        {
             let (peak_y, _) = world.highest_solid_y(sx, sz);
-            for dy in 1..=3 {
+            let spire_h = if is_tall_tower && kit.accent_glow { 6 } else { 4 };
+            for dy in 1..=spire_h {
                 world.set_block_id(sx, (peak_y + dy).min(318), sz, spire_id);
+            }
+            if is_tall_tower && kit.accent_glow {
+                world.set_block_id(sx, (peak_y + spire_h + 1).min(318), sz, sea_lantern_id);
             }
         }
     }
