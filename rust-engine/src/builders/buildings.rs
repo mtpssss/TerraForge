@@ -1114,6 +1114,9 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         return 0;
     }
     let mut signs_placed = 0usize;
+    // Track placed doors (x, y_lower, z, dx, dz, fallback_wall_id) to guarantee ZERO doors face into walls
+    // even when real OSM buildings or building:part volumes touch/overlap!
+    let mut placed_doors: Vec<(i32, i32, i32, i32, i32, u16)> = Vec::new();
 
     let scale = cfg.scale_meters_per_block.max(0.25);
     let ac_id = world.intern_block("minecraft:polished_andesite");
@@ -1489,6 +1492,9 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             }
             inside[(z - z0) as usize * fw + (x - x0) as usize]
         };
+        let is_interior_col = |x: i32, z: i32| -> bool {
+            is_in(x, z) && is_in(x - 1, z) && is_in(x + 1, z) && is_in(x, z - 1) && is_in(x, z + 1)
+        };
 
         let cx = (x0 + x1) / 2;
         let cx_f = (x0 + x1) as f64 * 0.5;
@@ -1531,11 +1537,28 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 if out_ground.contains("water") {
                     continue;
                 }
-                if world.get_block_id(ox, start_y, oz) != 0
-                    || world.get_block_id(ox, start_y + 1, oz) != 0
+                // Must lead INTO a real interior cell (never into a thin wall stub or back outside)
+                let ix = x - dnx;
+                let iz = z - dnz;
+                if !is_in(ix, iz) || (!is_interior_col(ix, iz) && footprint.len() >= 20) {
+                    continue;
+                }
+                if world.get_block_id(ox, start_y + 1, oz) != 0
+                    || world.get_block_id(ox, start_y + 2, oz) != 0
                 {
                     continue;
                 }
+                // Extra safety: avoid placing doors facing directly into an adjacent wall 1 block away
+                let o2x = ox + dnx;
+                let o2z = oz + dnz;
+                let tight_wall_penalty = if world.in_bounds_xz(o2x, o2z)
+                    && (world.get_block_id(o2x, start_y + 1, o2z) != 0
+                        || world.get_block_id(o2x, start_y + 2, o2z) != 0)
+                {
+                    40.0
+                } else {
+                    0.0
+                };
                 // Prefer middle of a wall segment (solid wall on both left and right!)
                 let tx = -dnz;
                 let tz = dnx;
@@ -1558,7 +1581,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
 
                 // Mild preference for closer elevation match so you don't step off a cliff
                 let height_diff = (out_sy - base_y).abs() as f64 * 4.5;
-                let total_score = dist_score + height_diff + flank_penalty;
+                let total_score = dist_score + height_diff + flank_penalty + tight_wall_penalty;
                 if total_score < best_score {
                     best_score = total_score;
                     door_pos = Some((x, z));
@@ -1575,7 +1598,16 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 let on = !is_in(dx, dz - 1);
                 let os = !is_in(dx, dz + 1);
                 let (cand_x, cand_z) = if on || os { (dx + 1, dz) } else { (dx, dz + 1) };
+                let (dnx, dnz) = if os { (0, 1) } else if on { (0, -1) } else if oe { (1, 0) } else { (-1, 0) };
+                let cox = cand_x + dnx;
+                let coz = cand_z + dnz;
+                let cix = cand_x - dnx;
+                let ciz = cand_z - dnz;
                 if is_in(cand_x, cand_z)
+                    && is_in(cix, ciz)
+                    && world.in_bounds_xz(cox, coz)
+                    && world.get_block_id(cox, start_y + 1, coz) == 0
+                    && world.get_block_id(cox, start_y + 2, coz) == 0
                     && ((!is_in(cand_x - 1, cand_z) as u8)
                         + (!is_in(cand_x + 1, cand_z) as u8)
                         + (!is_in(cand_x, cand_z - 1) as u8)
@@ -1649,6 +1681,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         );
                         world.set_block(x, y, z, &door_str);
                         if rel_y == 1 {
+                            placed_doors.push((x, y, z, nx, nz, wall_id));
                             let ox = x + nx;
                             let oz = z + nz;
                             let out_sy = world.get_surface_y(ox, oz);
@@ -1808,7 +1841,11 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 let is_podjezd_zone = is_apartment_bldg && rx >= 1 && rx <= 3;
                 let is_stair_col = has_stairs && rx == 2 && rz >= 2 && rz < 2 + level_h;
                 let is_stair_clear = has_stairs && rx == 2 && (rz == 1 || rz == 2 + level_h);
-                let is_stair_rail = is_podjezd_zone && (rx == 1 || rx == 3) && rz >= 3 && rz < 2 + level_h;
+                let is_stair_rail = is_podjezd_zone
+                    && (rx == 1 || rx == 3)
+                    && rz >= 3
+                    && rz < 2 + level_h
+                    && !(rx == 3 && rz % room_span == 3); // Leave gap in front of apartment door!
                 let stair_step = rz - 2;
 
                 // Dividing walls: подъезд wall (rx == 4) + apartment/room partitions
@@ -1824,21 +1861,32 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     fl >= 10 && rz > 2 && rz < (fl as i32 - 3) && (rz % room_span == 0)
                 };
 
-                let is_apt_door = is_podjezd_wall && rz > 1 && rz < (fl as i32 - 2) && (rz % room_span == 3);
-                let is_part_x_door = is_part_x && (rz % room_span == 3);
-                let is_part_z_door = is_part_z && if is_apartment_bldg {
-                    (rx - 4) % room_span == 3
-                } else {
-                    rx % room_span == 3
-                };
+                // Only place interior/apartment doors when BOTH sides are strictly open interior cells (never facing a wall!)
+                let ew_sides_open = is_interior_col(x - 1, z) && is_interior_col(x + 1, z);
+                let ns_sides_open = is_interior_col(x, z - 1) && is_interior_col(x, z + 1);
+                let is_apt_door = is_podjezd_wall
+                    && rz > 1
+                    && rz < (fl as i32 - 2)
+                    && (rz % room_span == 3)
+                    && ew_sides_open;
+                let is_part_x_door = is_part_x && (rz % room_span == 3) && ew_sides_open;
+                let is_part_z_door = is_part_z
+                    && ns_sides_open
+                    && if is_apartment_bldg {
+                        (rx - 4) % room_span == 3
+                    } else {
+                        rx % room_span == 3
+                    };
                 let is_interior_doorway = (is_apt_door || is_part_x_door || is_part_z_door) && !near_ext_door;
                 let door_axis_facing = if is_apt_door || is_part_x_door { "east" } else { "south" };
                 let is_partition = (is_podjezd_wall || is_part_x || is_part_z) && !is_interior_doorway && !near_ext_door;
 
-                // Room/apartment-local coordinates for functional furniture placement
+                // Keep doorway approaches clear of furniture, beds & shelves
                 let adj_rx = if is_apartment_bldg { (rx - 4).max(0) } else { rx };
                 let rlx = adj_rx.rem_euclid(room_span);
                 let rlz = rz.rem_euclid(room_span);
+                let near_int_door = ((rlx == 1 || rlx == room_span - 1) && rlz == 3)
+                    || ((rlz == 1 || rlz == room_span - 1) && rlx == 3);
                 let room_id = (adj_rx / room_span) * 31 + (rz / room_span) * 17 + (b.id as i32);
 
                 for y in start_y..=top_y {
@@ -1871,6 +1919,10 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                                 kit.door_wood
                             );
                             world.set_block(x, y, z, &door_str);
+                            if in_floor_y == 1 {
+                                let (ddx, ddz) = if door_axis_facing == "east" { (1, 0) } else { (0, 1) };
+                                placed_doors.push((x, y, z, ddx, ddz, wall_accent_id));
+                            }
                         } else {
                             world.set_block_id(x, y, z, wall_accent_id);
                         }
@@ -1903,7 +1955,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         );
                     } else if is_podjezd_zone {
                         world.set_block_id(x, y, z, air_id);
-                    } else if is_retail && floor_idx == 0 && !near_ext_door && !is_partition && !is_interior_doorway {
+                    } else if is_retail && floor_idx == 0 && !near_ext_door && !near_int_door && !is_partition && !is_interior_doorway {
                         // Real ground-floor shop / cafe / pharmacy interior!
                         if is_cafe_like {
                             if in_floor_y == 1 && rz == 2 && rx >= 2 && rx <= (fw as i32 - 3) {
@@ -1941,7 +1993,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                                 world.set_block_id(x, y, z, air_id);
                             }
                         }
-                    } else if in_floor_y == 1 && !is_partition && !is_stair_col && !is_stair_clear && !is_interior_doorway && !near_ext_door {
+                    } else if in_floor_y == 1 && !is_partition && !is_stair_col && !is_stair_clear && !is_interior_doorway && !near_ext_door && !near_int_door {
                         if rlx == 1 && rlz == 1 {
                             let furn = match (room_id + floor_idx).rem_euclid(4) {
                                 0 => bookshelf_id,
@@ -1962,7 +2014,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         } else {
                             world.set_block_id(x, y, z, air_id);
                         }
-                    } else if in_floor_y == 2 && rlx == 2 && rlz == 2 && !is_partition && !is_stair_col && !is_stair_clear && !is_interior_doorway && !near_ext_door {
+                    } else if in_floor_y == 2 && rlx == 2 && rlz == 2 && !is_partition && !is_stair_col && !is_stair_clear && !is_interior_doorway && !near_ext_door && !near_int_door {
                         world.set_block_id(x, y, z, table_top_id);
                     } else {
                         world.set_block_id(x, y, z, air_id);
@@ -2158,5 +2210,55 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             }
         }
     }
+
+    // Final door sanity pass: remove any door blocked on either side by a wall/glass/neighbor building
+    // (including overlaps between adjacent OSM buildings and building:part volumes!).
+    let is_door_clearance_ok = |w: &VoxelWorld, px: i32, py: i32, pz: i32| -> bool {
+        if !w.in_bounds(px, py, pz) {
+            return false;
+        }
+        let id = w.get_block_id(px, py, pz);
+        if id == 0 {
+            return true;
+        }
+        let raw = w.block_name(id);
+        let nm = raw.split('[').next().unwrap_or(raw);
+        nm.ends_with("_door")
+            || nm.ends_with("_carpet")
+            || nm.ends_with("_sign")
+            || nm.ends_with("_stairs")
+            || nm.ends_with("_slab")
+            || nm == "minecraft:lantern"
+            || nm == "minecraft:poppy"
+            || nm == "minecraft:dandelion"
+            || nm == "minecraft:short_grass"
+            || nm == "minecraft:fern"
+    };
+    for (x, y, z, dx, dz, fallback_wall_id) in placed_doors {
+        if !world.in_bounds(x, y, z) {
+            continue;
+        }
+        // Only inspect cells that still hold a door (strip block-state properties!)
+        let cur = world.block_name(world.get_block_id(x, y, z));
+        let cur_base = cur.split('[').next().unwrap_or(cur);
+        if !cur_base.ends_with("_door") {
+            continue;
+        }
+        let front_ok = is_door_clearance_ok(world, x + dx, y, z + dz)
+            && is_door_clearance_ok(world, x + dx, y + 1, z + dz);
+        let back_ok = is_door_clearance_ok(world, x - dx, y, z - dz)
+            && is_door_clearance_ok(world, x - dx, y + 1, z - dz);
+        if !(front_ok && back_ok) {
+            world.set_block_id(x, y, z, fallback_wall_id);
+            if world.in_bounds(x, y + 1, z) {
+                let up = world.block_name(world.get_block_id(x, y + 1, z));
+                let up_base = up.split('[').next().unwrap_or(up);
+                if up_base.ends_with("_door") {
+                    world.set_block_id(x, y + 1, z, fallback_wall_id);
+                }
+            }
+        }
+    }
+
     signs_placed
 }
