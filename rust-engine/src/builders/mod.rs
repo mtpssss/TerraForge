@@ -1,5 +1,6 @@
 pub mod buildings;
 pub mod details;
+pub mod infill;
 pub mod railways;
 pub mod roads;
 pub mod terrain;

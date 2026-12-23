@@ -107,6 +107,7 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
         'Ю' => [0b10010, 0b10101, 0b10101, 0b11101, 0b10101, 0b10101, 0b10010],
         'Я' => [0b01111, 0b10001, 0b10001, 0b01111, 0b00101, 0b01001, 0b10001],
         '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
+        ',' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100, 0b01000],
         '-' | '–' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
         '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
         '!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100],
@@ -116,7 +117,7 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
 }
 
 fn draw_text_centered(buf: &mut [i8], text: &str, cy: i32, scale: i32, col: i8) {
-    let chars: Vec<char> = text.to_uppercase().chars().take(16).collect();
+    let chars: Vec<char> = text.to_uppercase().chars().take(20).collect();
     if chars.is_empty() {
         return;
     }
@@ -152,70 +153,106 @@ fn fit_scale(text: &str, max_w: i32, max_scale: i32) -> i32 {
     (max_w / needed_per_scale).clamp(1, max_scale)
 }
 
+/// Smart word-wrapper so long Russian street & building names NEVER get clipped mid-word!
+fn wrap_text_lines(text: &str, max_chars: usize, max_lines: usize) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for word in trimmed.split_whitespace() {
+        let wlen = word.chars().count();
+        let clen = current.chars().count();
+        if current.is_empty() {
+            if wlen <= max_chars {
+                current.push_str(word);
+            } else {
+                // Only split a single word longer than line width cleanly across lines
+                let chars: Vec<char> = word.chars().collect();
+                for chunk in chars.chunks(max_chars) {
+                    if lines.len() + 1 >= max_lines {
+                        current = chunk.iter().collect();
+                        break;
+                    }
+                    lines.push(chunk.iter().collect());
+                }
+            }
+        } else if clen + 1 + wlen <= max_chars {
+            current.push(' ');
+            current.push_str(word);
+        } else {
+            lines.push(current);
+            if lines.len() >= max_lines {
+                return lines;
+            }
+            current = word.chars().take(max_chars).collect();
+        }
+    }
+    if !current.is_empty() && lines.len() < max_lines {
+        lines.push(current);
+    }
+    lines
+}
+
 fn draw_logo(buf: &mut [i8], kind: &str) {
     match kind {
         "pharmacy" => {
             // Bold medical cross inside white badge
-            fill_rect(buf, 42, 18, 86, 62, C_WHITE);
-            fill_rect(buf, 58, 24, 70, 56, C_DARK_GREEN);
-            fill_rect(buf, 48, 34, 80, 46, C_DARK_GREEN);
+            fill_rect(buf, 44, 12, 84, 52, C_WHITE);
+            fill_rect(buf, 58, 18, 70, 46, C_DARK_GREEN);
+            fill_rect(buf, 50, 26, 78, 38, C_DARK_GREEN);
         }
         "supermarket" => {
             // Classic shopping bag icon with handles
-            fill_rect(buf, 44, 30, 84, 64, C_WHITE);
-            fill_rect(buf, 50, 36, 78, 58, C_BRIGHT_RED);
-            draw_border(buf, 54, 2, C_WHITE);
-            fill_rect(buf, 52, 20, 56, 30, C_WHITE);
-            fill_rect(buf, 72, 20, 76, 30, C_WHITE);
-            fill_rect(buf, 52, 18, 76, 22, C_WHITE);
+            fill_rect(buf, 46, 22, 82, 52, C_WHITE);
+            fill_rect(buf, 51, 27, 77, 47, C_BRIGHT_RED);
+            fill_rect(buf, 53, 14, 57, 22, C_WHITE);
+            fill_rect(buf, 71, 14, 75, 22, C_WHITE);
+            fill_rect(buf, 53, 12, 75, 16, C_WHITE);
         }
         "cafe" => {
             // Coffee cup + saucer + steam
-            fill_rect(buf, 44, 36, 80, 58, C_WHITE);
-            fill_rect(buf, 48, 40, 76, 48, C_BROWN);
-            fill_rect(buf, 80, 40, 86, 52, C_WHITE);
-            fill_rect(buf, 80, 43, 83, 49, C_ORANGE);
-            fill_rect(buf, 38, 60, 88, 64, C_WHITE);
-            // Steam curls
-            fill_rect(buf, 52, 22, 55, 32, C_WHITE);
-            fill_rect(buf, 62, 18, 65, 30, C_WHITE);
-            fill_rect(buf, 72, 23, 75, 32, C_WHITE);
+            fill_rect(buf, 46, 28, 78, 48, C_WHITE);
+            fill_rect(buf, 50, 32, 74, 39, C_BROWN);
+            fill_rect(buf, 78, 31, 84, 43, C_WHITE);
+            fill_rect(buf, 78, 34, 81, 40, C_ORANGE);
+            fill_rect(buf, 40, 50, 86, 53, C_WHITE);
+            fill_rect(buf, 53, 15, 56, 24, C_WHITE);
+            fill_rect(buf, 62, 12, 65, 23, C_WHITE);
+            fill_rect(buf, 71, 16, 74, 24, C_WHITE);
         }
         "bank" => {
-            // Gold coin emblem with bold ₽-like mark
-            fill_rect(buf, 44, 18, 84, 58, C_GOLD);
-            draw_border_box(buf, 44, 18, 84, 58, 3, C_WHITE);
-            draw_text_centered(buf, "P", 38, 4, C_DARK_BLUE);
-            fill_rect(buf, 52, 43, 74, 46, C_DARK_BLUE);
+            fill_rect(buf, 46, 12, 82, 48, C_GOLD);
+            draw_border_box(buf, 46, 12, 82, 48, 3, C_WHITE);
+            draw_text_centered(buf, "P", 30, 3, C_DARK_BLUE);
+            fill_rect(buf, 54, 34, 72, 37, C_DARK_BLUE);
         }
         "church" => {
-            // Golden dome + cross emblem
-            fill_rect(buf, 61, 14, 67, 36, C_GOLD);
-            fill_rect(buf, 52, 20, 76, 25, C_GOLD);
-            fill_rect(buf, 48, 36, 80, 54, C_GOLD);
-            fill_rect(buf, 44, 54, 84, 66, C_WHITE);
-            fill_rect(buf, 58, 44, 70, 56, C_INDIGO);
+            fill_rect(buf, 61, 10, 67, 30, C_GOLD);
+            fill_rect(buf, 52, 16, 76, 20, C_GOLD);
+            fill_rect(buf, 48, 30, 80, 46, C_GOLD);
+            fill_rect(buf, 44, 46, 84, 54, C_WHITE);
+            fill_rect(buf, 58, 37, 70, 47, C_INDIGO);
         }
         "school" | "hospital" => {
-            // Public emblem star/badge
-            fill_rect(buf, 46, 18, 82, 62, C_WHITE);
+            fill_rect(buf, 48, 12, 80, 50, C_WHITE);
             if kind == "hospital" {
-                fill_rect(buf, 59, 24, 69, 56, C_BRIGHT_RED);
-                fill_rect(buf, 49, 35, 79, 45, C_BRIGHT_RED);
+                fill_rect(buf, 59, 17, 69, 45, C_BRIGHT_RED);
+                fill_rect(buf, 50, 26, 78, 36, C_BRIGHT_RED);
             } else {
-                fill_rect(buf, 52, 26, 76, 54, C_INDIGO);
-                fill_rect(buf, 62, 26, 66, 54, C_WHITE);
+                fill_rect(buf, 53, 19, 75, 43, C_INDIGO);
+                fill_rect(buf, 62, 19, 66, 43, C_WHITE);
             }
         }
         _ => {
-            // Crisp shop storefront icon
-            fill_rect(buf, 40, 26, 88, 60, C_WHITE);
+            fill_rect(buf, 42, 20, 86, 52, C_WHITE);
             for i in 0..4 {
-                fill_rect(buf, 40 + i * 12, 20, 45 + i * 12, 28, C_GOLD);
-                fill_rect(buf, 46 + i * 12, 20, 51 + i * 12, 28, C_WHITE);
+                fill_rect(buf, 42 + i * 11, 14, 47 + i * 11, 22, C_GOLD);
+                fill_rect(buf, 48 + i * 11, 14, 52 + i * 11, 22, C_WHITE);
             }
-            fill_rect(buf, 48, 36, 62, 50, C_CYAN);
-            fill_rect(buf, 68, 38, 80, 60, C_DARK);
+            fill_rect(buf, 49, 29, 62, 42, C_CYAN);
+            fill_rect(buf, 67, 31, 78, 52, C_DARK);
         }
     }
 }
@@ -228,6 +265,7 @@ fn draw_border_box(buf: &mut [i8], x0: i32, y0: i32, x1: i32, y1: i32, t: i32, c
 }
 
 /// Render a 128x128 Minecraft map color buffer for an entrance item frame plaque.
+/// Uses multi-line smart word wrapping so full street & building names remain completely legible!
 pub fn render_plaque_map(kind: &str, title: &str, subtitle: &str) -> Vec<i8> {
     let bg = match kind {
         "house" => C_BLUE,
@@ -243,43 +281,60 @@ pub fn render_plaque_map(kind: &str, title: &str, subtitle: &str) -> Vec<i8> {
     let mut buf = vec![bg; W * H];
 
     if kind == "house" {
-        // Classic Russian enameled house-number plaque (blue bg, crisp white frame, street on top, huge number!)
+        // Classic Russian enameled house-number plaque (blue bg, white frame, wrapped full street, giant number!)
         fill_rect(&mut buf, 0, 0, 127, 127, C_BLUE);
         fill_rect(&mut buf, 0, 0, 127, 3, C_DARK_BLUE);
         fill_rect(&mut buf, 0, 124, 127, 127, C_DARK_BLUE);
         draw_border(&mut buf, 4, 3, C_WHITE);
-        fill_rect(&mut buf, 14, 42, 113, 44, C_LIGHT_GRAY);
 
-        let street: String = subtitle.trim().chars().take(12).collect();
-        if !street.is_empty() {
-            let s_scale = fit_scale(&street, 108, 2);
-            draw_text_centered(&mut buf, &street, 24, s_scale, C_WHITE);
+        let street_raw = if subtitle.trim().is_empty() { "ДОМ" } else { subtitle.trim() };
+        let s_lines = wrap_text_lines(street_raw, 18, 2);
+        if s_lines.len() == 1 {
+            let s_scale = fit_scale(&s_lines[0], 108, 2);
+            draw_text_centered(&mut buf, &s_lines[0], 24, s_scale, C_WHITE);
+            fill_rect(&mut buf, 14, 42, 113, 44, C_LIGHT_GRAY);
         } else {
-            draw_text_centered(&mut buf, "ДОМ", 24, 2, C_WHITE);
+            draw_text_centered(&mut buf, &s_lines[0], 20, 1, C_WHITE);
+            draw_text_centered(&mut buf, &s_lines[1], 32, 1, C_WHITE);
+            fill_rect(&mut buf, 14, 44, 113, 46, C_LIGHT_GRAY);
         }
 
-        let num_str: String = title.trim().chars().take(6).collect();
-        let n_scale = fit_scale(&num_str, 104, 7);
+        let num_str: String = title.trim().chars().take(8).collect();
+        let n_scale = fit_scale(&num_str, 106, 7);
         draw_text_centered(&mut buf, &num_str, 84, n_scale, C_WHITE);
     } else {
-        // Branded shop / cafe / pharmacy / bank / church logo plaque!
+        // Branded shop / cafe / pharmacy / bank / school / townhall logo plaque with full wrapped name!
         draw_border(&mut buf, 3, 3, C_WHITE);
         draw_logo(&mut buf, kind);
-        fill_rect(&mut buf, 10, 72, 117, 74, C_WHITE);
+        fill_rect(&mut buf, 10, 58, 117, 60, C_WHITE);
 
-        let label: String = if !title.trim().is_empty() {
-            title.trim().chars().take(11).collect()
-        } else {
-            subtitle.trim().chars().take(11).collect()
-        };
-        let t_scale = fit_scale(&label, 108, 3);
         let text_col = if kind == "pharmacy" { C_DARK } else { C_WHITE };
-        draw_text_centered(&mut buf, &label, 93, t_scale, text_col);
+        let primary = if !title.trim().is_empty() { title.trim() } else { subtitle.trim() };
+        let t_lines_single = primary.chars().count();
+        if t_lines_single <= 9 {
+            let sc = fit_scale(primary, 108, 2);
+            draw_text_centered(&mut buf, primary, 81, sc, text_col);
+        } else {
+            let lines = wrap_text_lines(primary, 18, 3);
+            match lines.len() {
+                1 => draw_text_centered(&mut buf, &lines[0], 80, fit_scale(&lines[0], 108, 2), text_col),
+                2 => {
+                    draw_text_centered(&mut buf, &lines[0], 73, 1, text_col);
+                    draw_text_centered(&mut buf, &lines[1], 86, 1, text_col);
+                }
+                _ => {
+                    draw_text_centered(&mut buf, &lines[0], 70, 1, text_col);
+                    draw_text_centered(&mut buf, &lines[1], 82, 1, text_col);
+                    draw_text_centered(&mut buf, &lines[2], 94, 1, text_col);
+                }
+            }
+        }
 
         if !subtitle.trim().is_empty() && !title.trim().is_empty() {
-            let sub: String = subtitle.trim().chars().take(12).collect();
-            let sub_scale = fit_scale(&sub, 106, 1);
-            draw_text_centered(&mut buf, &sub, 113, sub_scale, text_col);
+            let sub_lines = wrap_text_lines(subtitle.trim(), 18, 1);
+            if let Some(sub) = sub_lines.first() {
+                draw_text_centered(&mut buf, sub, 112, 1, text_col);
+            }
         }
     }
 

@@ -1058,7 +1058,8 @@ fn poi_category_ru(cat: &str) -> &'static str {
         "pharmacy" => "Аптека",
         "bank" | "atm" => "Банк",
         "school" | "kindergarten" => "Школа",
-        "university" | "college" => "Университет",
+        "university" | "college" => "Техникум/ВУЗ",
+        "townhall" => "Администрация",
         "hospital" | "clinic" => "Больница",
         "hotel" | "hostel" | "guest_house" => "Отель",
         "museum" => "Музей",
@@ -1079,7 +1080,7 @@ fn truncate_sign(s: &str, max_chars: usize) -> String {
     out
 }
 
-fn format_street_sign(s: &str) -> String {
+fn format_street_full(s: &str) -> String {
     let t = s.trim();
     let lower = t.to_lowercase();
     let abbrev = [
@@ -1097,17 +1098,21 @@ fn format_street_sign(s: &str) -> String {
         let pchars = full.chars().count();
         if lower.starts_with(full) {
             let rest: String = t.chars().skip(pchars).collect();
-            return truncate_sign(&format!("{short}{rest}"), 15);
+            return format!("{short}{rest}");
         }
         let suffix = format!(" {}", full.trim_end());
         let schars = suffix.chars().count();
         if lower.ends_with(&suffix) {
             let keep = t.chars().count().saturating_sub(schars);
             let stem: String = t.chars().take(keep).collect();
-            return truncate_sign(&format!("{short}{stem}"), 15);
+            return format!("{short}{stem}");
         }
     }
-    truncate_sign(t, 15)
+    t.to_string()
+}
+
+fn format_street_sign(s: &str) -> String {
+    truncate_sign(&format_street_full(s), 15)
 }
 
 pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig) -> usize {
@@ -2392,16 +2397,19 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     let num = matched_num.clone().unwrap_or_default();
                     let st = matched_street
                         .as_deref()
-                        .map(format_street_sign)
+                        .map(format_street_full)
                         .unwrap_or_default();
                     (num, st)
                 } else {
                     let t = matched_name
-                        .as_deref()
-                        .map(|s| truncate_sign(s, 12))
+                        .clone()
                         .unwrap_or_else(|| poi_category_ru(shop_cat).to_string());
                     let s = if let Some(ref num) = matched_num {
-                        format!("д. {num}")
+                        if let Some(ref st) = matched_street {
+                            format!("{}, д. {num}", format_street_full(st))
+                        } else {
+                            format!("д. {num}")
+                        }
                     } else {
                         matched_cat
                             .as_deref()

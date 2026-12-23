@@ -216,7 +216,7 @@ fn run(config_path: &Path) -> Result<(), String> {
         }
     }
 
-    let (final_elev, final_osm) = match (elev_grid, osm_data) {
+    let (final_elev, mut final_osm) = match (elev_grid, osm_data) {
         (Some(ev), Some(od)) => (ev, od),
         (ev_opt, od_opt) => {
             if cfg.offline_mode || (ev_opt.is_none() && od_opt.is_none()) {
@@ -287,6 +287,22 @@ fn run(config_path: &Path) -> Result<(), String> {
     emit_progress("roads", 74.0, "Constructing roads, sidewalks, markings, bridges & streetlights...");
     builders::roads::build_roads(&mut world, &final_osm, &cfg);
     builders::railways::build_railways(&mut world, &final_osm, &cfg);
+
+    let infilled = builders::infill::synthesize_missing_buildings(
+        &mut final_osm,
+        sat_grid.as_deref(),
+        world.clip_mask.as_deref(),
+        world.width,
+        world.length,
+        &cfg,
+    );
+    if infilled > 0 {
+        emit_progress(
+            "buildings",
+            78.0,
+            &format!("Detected & restored {infilled} unmapped village/address buildings from satellite & OSM streets."),
+        );
+    }
 
     emit_progress("buildings", 80.0, "Extruding buildings, windows, doors, roofs, interiors & OSM signs...");
     let signs_placed = builders::buildings::build_buildings(&mut world, &final_osm, &cfg);
