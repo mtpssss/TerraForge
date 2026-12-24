@@ -103,8 +103,8 @@ fn is_roof_pixel(rgb: [u8; 3], local_bg_lum: f64) -> bool {
     if greenness < 9.0 && sat < 0.24 && lum >= 142.0 && lum >= local_bg_lum + 22.0 {
         return true;
     }
-    // 5. Crisp gray slate/metal roof contrasting sharply against grassy/earthy yard
-    if greenness < 6.0 && sat < 0.18 && lum >= 118.0 && lum <= 185.0 && (lum - local_bg_lum) >= 26.0 {
+    // 5. Crisp gray slate/metal roof contrasting against grassy/earthy yard (common across RU/CIS towns!)
+    if greenness < 7.0 && sat < 0.22 && lum >= 106.0 && lum <= 190.0 && (lum - local_bg_lum) >= 20.0 {
         return true;
     }
     // 6. Warm brown/rust tile roof contrasting against surroundings
@@ -236,59 +236,56 @@ pub fn synthesize_missing_buildings(
             sum
         })
         .sum();
-    if res_roads_len_m < 80.0 {
-        return added;
-    }
-    let expected_min = (res_roads_len_m / 45.0).max(12.0);
-    if (osm.buildings.len() as f64) >= expected_min {
+    if res_roads_len_m < 40.0 {
         return added;
     }
 
     // Build exclusion mask (existing buildings, roads + verge, waterways, water, non-residential zones)
     let mut blocked = vec![false; width * length];
-    let has_res_poly = osm.landuses.iter().any(|l| l.kind == "residential");
 
-    // Mark active search zone mask (inside landuse=residential, or within 42m of residential roads)
+    // Active search zone = UNION of residential/commercial/retail landuse polygons
+    // AND a 48m corridor along ALL residential/unclassified/service/tertiary/secondary streets!
+    // (Previously if OSM had even ONE tiny residential polygon, 90% of the town outside it was ignored!)
     let mut allowed = vec![false; width * length];
-    if has_res_poly {
-        for lu in &osm.landuses {
-            if lu.kind != "residential" {
-                continue;
-            }
-            let (min_x, min_z, max_x, max_z) = polygon_bbox(&lu.polygon);
-            let x0 = (min_x.floor() as i32).max(2);
-            let z0 = (min_z.floor() as i32).max(2);
-            let x1 = (max_x.ceil() as i32).min(width as i32 - 3);
-            let z1 = (max_z.ceil() as i32).min(length as i32 - 3);
-            if x1 < x0 || z1 < z0 { continue; }
-            for z in (z0 as usize)..=(z1 as usize) {
-                for x in (x0 as usize)..=(x1 as usize) {
-                    if point_in_polygon(x as f64 + 0.5, z as f64 + 0.5, &lu.polygon) {
-                        allowed[z * width + x] = true;
-                    }
+    for lu in &osm.landuses {
+        if !matches!(lu.kind.as_str(), "residential" | "commercial" | "retail" | "village_green") {
+            continue;
+        }
+        let (min_x, min_z, max_x, max_z) = polygon_bbox(&lu.polygon);
+        let x0 = (min_x.floor() as i32).max(2);
+        let z0 = (min_z.floor() as i32).max(2);
+        let x1 = (max_x.ceil() as i32).min(width as i32 - 3);
+        let z1 = (max_z.ceil() as i32).min(length as i32 - 3);
+        if x1 < x0 || z1 < z0 { continue; }
+        for z in (z0 as usize)..=(z1 as usize) {
+            for x in (x0 as usize)..=(x1 as usize) {
+                if point_in_polygon(x as f64 + 0.5, z as f64 + 0.5, &lu.polygon) {
+                    allowed[z * width + x] = true;
                 }
             }
         }
-    } else {
-        let search_r = (42.0 / scale).ceil() as i32;
-        for r in &osm.roads {
-            if !matches!(r.highway_type.as_str(), "residential" | "living_street" | "unclassified") {
-                continue;
-            }
-            for i in 0..r.points.len().saturating_sub(1) {
-                let (ax, az) = r.points[i];
-                let (bx, bz) = r.points[i + 1];
-                let x0 = (ax.min(bx).floor() as i32 - search_r).max(2);
-                let x1 = (ax.max(bx).ceil() as i32 + search_r).min(width as i32 - 3);
-                let z0 = (az.min(bz).floor() as i32 - search_r).max(2);
-                let z1 = (az.max(bz).ceil() as i32 + search_r).min(length as i32 - 3);
-                if x1 < x0 || z1 < z0 { continue; }
-                let sr_f = search_r as f64;
-                for z in (z0 as usize)..=(z1 as usize) {
-                    for x in (x0 as usize)..=(x1 as usize) {
-                        if dist_point_to_segment(x as f64 + 0.5, z as f64 + 0.5, ax, az, bx, bz) <= sr_f {
-                            allowed[z * width + x] = true;
-                        }
+    }
+    let search_r = (48.0 / scale).ceil() as i32;
+    for r in &osm.roads {
+        if !matches!(
+            r.highway_type.as_str(),
+            "residential" | "living_street" | "unclassified" | "tertiary" | "secondary" | "service"
+        ) {
+            continue;
+        }
+        for i in 0..r.points.len().saturating_sub(1) {
+            let (ax, az) = r.points[i];
+            let (bx, bz) = r.points[i + 1];
+            let x0 = (ax.min(bx).floor() as i32 - search_r).max(2);
+            let x1 = (ax.max(bx).ceil() as i32 + search_r).min(width as i32 - 3);
+            let z0 = (az.min(bz).floor() as i32 - search_r).max(2);
+            let z1 = (az.max(bz).ceil() as i32 + search_r).min(length as i32 - 3);
+            if x1 < x0 || z1 < z0 { continue; }
+            let sr_f = search_r as f64;
+            for z in (z0 as usize)..=(z1 as usize) {
+                for x in (x0 as usize)..=(x1 as usize) {
+                    if dist_point_to_segment(x as f64 + 0.5, z as f64 + 0.5, ax, az, bx, bz) <= sr_f {
+                        allowed[z * width + x] = true;
                     }
                 }
             }
@@ -459,11 +456,11 @@ pub fn synthesize_missing_buildings(
     // 4-connected flood-fill to extract REAL roof blobs & fit PCA-oriented footprints!
     let mut visited = vec![false; width * length];
     let px_area_m2 = scale * scale;
-    let min_area_m2 = 28.0;
-    let max_area_m2 = 580.0;
+    let min_area_m2 = 24.0;
+    let max_area_m2 = 900.0;
     let min_px = (min_area_m2 / px_area_m2).ceil().max(4.0) as usize;
     let max_px = (max_area_m2 / px_area_m2).floor().max(25.0) as usize;
-    let max_detected = 550usize;
+    let max_detected = 3500usize;
     let mut det_count = 0usize;
 
     let mut q: VecDeque<(usize, usize)> = VecDeque::new();
@@ -564,11 +561,11 @@ pub fn synthesize_missing_buildings(
             let aspect = obb_len.max(obb_wid) / obb_len.min(obb_wid).max(0.5);
 
             // Reject skinny road fragments & irregular yard/tree noise
-            if solidity < 0.36 || aspect > 3.8 {
+            if solidity < 0.34 || aspect > 3.8 {
                 continue;
             }
-            // Reject tiny thin walls (< 4.2m wide)
-            if obb_wid * scale < 4.2 || obb_len * scale < 4.8 {
+            // Reject tiny thin walls (< 3.8m wide)
+            if obb_wid * scale < 3.8 || obb_len * scale < 4.4 {
                 continue;
             }
 

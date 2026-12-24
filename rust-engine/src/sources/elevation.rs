@@ -12,12 +12,191 @@ fn decode_terrarium(r: u8, g: u8, b: u8) -> f64 {
     (r as f64 * 256.0 + g as f64 + b as f64 / 256.0) - 32768.0
 }
 
+const TERRARIUM_MIRRORS: &[&str] = &[
+    "https://elevation-tiles-prod.s3.amazonaws.com/terrarium",
+    "https://s3.amazonaws.com/elevation-tiles-prod/terrarium",
+];
+
+/// Fallback keyless DEM via Open-Meteo (Copernicus/SRTM 30-90m) when AWS S3 is blocked/unreachable.
+fn fetch_elevation_open_meteo(client: &Client, geo: &GeoTransform) -> Result<Vec<f64>, String> {
+    let gs_x = 18usize.min(geo.width.max(4));
+    let gs_z = 18usize.min(geo.length.max(4));
+    let total = gs_x * gs_z;
+    let mut lats = Vec::with_capacity(total);
+    let mut lons = Vec::with_capacity(total);
+    for gz in 0..gs_z {
+        let wz = (gz as f64 / (gs_z - 1).max(1) as f64) * (geo.length.saturating_sub(1) as f64);
+        for gx in 0..gs_x {
+            let wx = (gx as f64 / (gs_x - 1).max(1) as f64) * (geo.width.saturating_sub(1) as f64);
+            let (lat, lon) = geo.xz_to_latlon(wx, wz);
+            lats.push(lat);
+            lons.push(lon);
+        }
+    }
+
+    let mut samples = vec![0.0f64; total];
+    let mut got_any = false;
+    // Open-Meteo supports up to 100 coordinates per GET request
+    for chunk_start in (0..total).step_by(90) {
+        let end = (chunk_start + 90).min(total);
+        let lat_str = lats[chunk_start..end]
+            .iter()
+            .map(|v| format!("{v:.5}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let lon_str = lons[chunk_start..end]
+            .iter()
+            .map(|v| format!("{v:.5}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let url = format!(
+            "https://api.open-meteo.com/v1/elevation?latitude={lat_str}&longitude={lon_str}"
+        );
+        let mut last_err = String::new();
+        let mut ok_chunk = false;
+        for attempt in 0..2 {
+            match client.get(&url).send() {
+                Ok(resp) if resp.status().is_success() => {
+                    match resp.json::<serde_json::Value>() {
+                        Ok(val) => {
+                            if let Some(arr) = val.get("elevation").and_then(|v| v.as_array()) {
+                                for (i, item) in arr.iter().enumerate() {
+                                    if chunk_start + i < total {
+                                        if let Some(h) = item.as_f64() {
+                                            samples[chunk_start + i] = h;
+                                            got_any = true;
+                                        }
+                                    }
+                                }
+                                ok_chunk = true;
+                                break;
+                            }
+                            last_err = "Open-Meteo response missing 'elevation' array".to_string();
+                        }
+                        Err(e) => last_err = format!("Open-Meteo JSON error: {e}"),
+                    }
+                }
+                Ok(resp) => last_err = format!("Open-Meteo HTTP {}", resp.status()),
+                Err(e) => last_err = format!("Open-Meteo request failed: {e}"),
+            }
+            if attempt == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+        }
+        if !ok_chunk && !got_any {
+            return Err(last_err);
+        }
+    }
+
+    if !got_any {
+        return Err("Open-Meteo returned no elevation samples".to_string());
+    }
+
+    Ok(bilinear_upsample(&samples, gs_x, gs_z, geo.width, geo.length))
+}
+
+/// Secondary fallback keyless DEM via OpenTopoData SRTM90m (single 10x10 batch = 100 points).
+fn fetch_elevation_opentopodata(client: &Client, geo: &GeoTransform) -> Result<Vec<f64>, String> {
+    let gs_x = 10usize.min(geo.width.max(4));
+    let gs_z = 10usize.min(geo.length.max(4));
+    let mut locs = Vec::with_capacity(gs_x * gs_z);
+    for gz in 0..gs_z {
+        let wz = (gz as f64 / (gs_z - 1).max(1) as f64) * (geo.length.saturating_sub(1) as f64);
+        for gx in 0..gs_x {
+            let wx = (gx as f64 / (gs_x - 1).max(1) as f64) * (geo.width.saturating_sub(1) as f64);
+            let (lat, lon) = geo.xz_to_latlon(wx, wz);
+            locs.push(format!("{lat:.5},{lon:.5}"));
+        }
+    }
+    let url = format!(
+        "https://api.opentopodata.org/v1/srtm90m?locations={}",
+        locs.join("|")
+    );
+    let resp = client
+        .get(&url)
+        .send()
+        .map_err(|e| format!("OpenTopoData request failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("OpenTopoData HTTP {}", resp.status()));
+    }
+    let val: serde_json::Value = resp
+        .json()
+        .map_err(|e| format!("OpenTopoData JSON error: {e}"))?;
+    let results = val
+        .get("results")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "OpenTopoData response missing 'results'".to_string())?;
+    if results.is_empty() {
+        return Err("OpenTopoData returned empty results".to_string());
+    }
+    let mut samples = vec![0.0f64; gs_x * gs_z];
+    let mut valid_sum = 0.0;
+    let mut valid_cnt = 0usize;
+    for (i, item) in results.iter().enumerate() {
+        if i >= samples.len() {
+            break;
+        }
+        if let Some(h) = item.get("elevation").and_then(|v| v.as_f64()) {
+            samples[i] = h;
+            valid_sum += h;
+            valid_cnt += 1;
+        }
+    }
+    if valid_cnt == 0 {
+        return Err("OpenTopoData returned null elevations".to_string());
+    }
+    let total_samples = samples.len();
+    let avg = valid_sum / valid_cnt as f64;
+    for v in &mut samples {
+        if *v == 0.0 && valid_cnt < total_samples {
+            *v = avg;
+        }
+    }
+    Ok(bilinear_upsample(&samples, gs_x, gs_z, geo.width, geo.length))
+}
+
+fn bilinear_upsample(
+    src: &[f64],
+    sw: usize,
+    sh: usize,
+    dw: usize,
+    dh: usize,
+) -> Vec<f64> {
+    let mut out = vec![0.0f64; dw * dh];
+    let sx_max = (sw.saturating_sub(1)) as f64;
+    let sz_max = (sh.saturating_sub(1)) as f64;
+    let dx_max = (dw.saturating_sub(1)).max(1) as f64;
+    let dz_max = (dh.saturating_sub(1)).max(1) as f64;
+
+    for z in 0..dh {
+        let fz = (z as f64 / dz_max) * sz_max;
+        let z0 = fz.floor() as usize;
+        let z1 = (z0 + 1).min(sh - 1);
+        let tz = fz - z0 as f64;
+        for x in 0..dw {
+            let fx = (x as f64 / dx_max) * sx_max;
+            let x0 = fx.floor() as usize;
+            let x1 = (x0 + 1).min(sw - 1);
+            let tx = fx - x0 as f64;
+
+            let h00 = src[z0 * sw + x0];
+            let h10 = src[z0 * sw + x1];
+            let h01 = src[z1 * sw + x0];
+            let h11 = src[z1 * sw + x1];
+            let h0 = h00 * (1.0 - tx) + h10 * tx;
+            let h1 = h01 * (1.0 - tx) + h11 * tx;
+            out[z * dw + x] = h0 * (1.0 - tz) + h1 * tz;
+        }
+    }
+    out
+}
+
 pub fn fetch_elevation_grid(
     client: &Client,
     geo: &GeoTransform,
     zoom: u32,
     cache_dir: Option<&Path>,
-) -> Result<Vec<f64>, String> {
+) -> Result<(Vec<f64>, &'static str), String> {
     // Choose optimal DEM zoom for the horizontal scale so huge maps don't blow tile limits
     // AWS Terrarium pixel size at equator is ~156543 / (2^z * 256) ≈ 611.5 / 2^z meters/px
     let mid_lat_rad = ((geo.bbox.south + geo.bbox.north) * 0.5).to_radians();
@@ -56,7 +235,7 @@ pub fn fetch_elevation_grid(
         }
     }
 
-    // Download DEM tiles concurrently (up to 6 worker threads) with retries;
+    // Download DEM tiles concurrently (up to 6 worker threads) across BOTH S3 mirror hosts;
     // NEVER abort the entire relief grid if a single tile times out or fails!
     let worker_count = coords.len().clamp(1, 6);
     let chunk_size = (coords.len() + worker_count - 1) / worker_count;
@@ -71,9 +250,6 @@ pub fn fetch_elevation_grid(
                 let mut local_ok: Vec<((i32, i32), RgbImage)> = Vec::new();
                 let mut local_err = String::new();
                 for &(tx, ty) in batch {
-                    let url = format!(
-                        "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{eff_z}/{tx}/{ty}.png"
-                    );
                     let cached_path = cache_dir.map(|d| d.join(format!("dem_{eff_z}_{tx}_{ty}.png")));
 
                     let bytes = cached_path.as_ref().and_then(|p| {
@@ -88,27 +264,28 @@ pub fn fetch_elevation_grid(
                         Some(b) => Some(b),
                         None => {
                             let mut fetched = None;
-                            for attempt in 0..3 {
-                                match cli.get(&url).send() {
-                                    Ok(resp) if resp.status().is_success() => match resp.bytes() {
-                                        Ok(b) if b.len() > 64 => {
-                                            fetched = Some(b.to_vec());
-                                            break;
+                            'mirrors: for base in TERRARIUM_MIRRORS {
+                                let url = format!("{base}/{eff_z}/{tx}/{ty}.png");
+                                for attempt in 0..2 {
+                                    match cli.get(&url).send() {
+                                        Ok(resp) if resp.status().is_success() => match resp.bytes() {
+                                            Ok(b) if b.len() > 64 => {
+                                                fetched = Some(b.to_vec());
+                                                break 'mirrors;
+                                            }
+                                            Ok(_) => local_err = format!("Empty DEM tile {url}"),
+                                            Err(e) => local_err = e.to_string(),
+                                        },
+                                        Ok(resp) => {
+                                            local_err = format!("DEM HTTP {} for {url}", resp.status())
                                         }
-                                        Ok(_) => local_err = format!("Empty DEM tile {url}"),
-                                        Err(e) => local_err = e.to_string(),
-                                    },
-                                    Ok(resp) => {
-                                        local_err = format!("DEM HTTP {} for {url}", resp.status())
+                                        Err(e) => {
+                                            local_err = format!("DEM fetch failed ({url}): {e}")
+                                        }
                                     }
-                                    Err(e) => {
-                                        local_err = format!("DEM fetch failed ({url}): {e}")
+                                    if attempt == 0 {
+                                        std::thread::sleep(std::time::Duration::from_millis(220));
                                     }
-                                }
-                                if attempt < 2 {
-                                    std::thread::sleep(std::time::Duration::from_millis(
-                                        250 * (attempt as u64 + 1),
-                                    ));
                                 }
                             }
                             if let Some(ref b) = fetched {
@@ -147,10 +324,17 @@ pub fn fetch_elevation_grid(
     });
 
     if tiles.is_empty() {
+        // Automatic multi-provider fallback when AWS S3 is blocked or down!
+        if let Ok(grid) = fetch_elevation_open_meteo(client, geo) {
+            return Ok((grid, "Open-Meteo DEM"));
+        }
+        if let Ok(grid) = fetch_elevation_opentopodata(client, geo) {
+            return Ok((grid, "OpenTopoData SRTM90m"));
+        }
         return Err(if last_err.is_empty() {
-            "All DEM tiles failed to download".to_string()
+            "All DEM providers failed (AWS Terrarium, Open-Meteo, OpenTopoData)".to_string()
         } else {
-            last_err
+            format!("{last_err} | fallback DEM providers also unreachable")
         });
     }
 
@@ -211,5 +395,5 @@ pub fn fetch_elevation_grid(
             grid[z_idx * geo.width + x_idx] = sample(ftx, fty).unwrap_or(avg_elev);
         }
     }
-    Ok(grid)
+    Ok((grid, "AWS Terrarium DEM"))
 }

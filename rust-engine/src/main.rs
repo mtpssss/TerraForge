@@ -132,7 +132,7 @@ fn run(config_path: &Path) -> Result<(), String> {
         .connect_timeout(Duration::from_secs(8))
         .tcp_nodelay(true)
         .pool_max_idle_per_host(4)
-        .user_agent("TerraForge-Obsidian/1.6.0 (Minecraft Real World Generator)")
+        .user_agent("TerraForge-Obsidian/1.6.1 (Minecraft Real World Generator)")
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -153,7 +153,7 @@ fn run(config_path: &Path) -> Result<(), String> {
                 cfg.sources.dem_zoom,
                 cache_dir.as_deref(),
             ) {
-                Ok(g) => {
+                Ok((g, src_name)) => {
                     let emin = g.iter().cloned().fold(f64::INFINITY, f64::min);
                     let emax = g.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
                     let span = (emax - emin).max(0.0);
@@ -161,7 +161,7 @@ fn run(config_path: &Path) -> Result<(), String> {
                         "dem",
                         24.0,
                         &format!(
-                            "DEM elevation decoded ({emin:.0}–{emax:.0} m, relief span {span:.0} m)."
+                            "{src_name} decoded ({emin:.0}–{emax:.0} m, relief span {span:.0} m)."
                         ),
                     );
                     elev_grid = Some(g);
