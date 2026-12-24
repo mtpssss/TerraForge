@@ -123,6 +123,7 @@ pub struct OsmData {
     pub aeroway_polys: Vec<Vec<(f64, f64)>>,
     pub aeroway_lines: Vec<(Vec<(f64, f64)>, f64)>, // (points, width_m)
     pub parking_nodes: Vec<(f64, f64)>,
+    pub parking_lines: Vec<Vec<(f64, f64)>>, // service=parking_aisle
     pub entrances: Vec<OsmEntrance>,
     pub nodes: Vec<OsmNodeFeature>,
     pub pois: Vec<OsmPoi>,
@@ -224,6 +225,7 @@ fn build_full_query(s: f64, w: f64, n: f64, e: f64) -> String {
           way[\"landuse\"]({s},{w},{n},{e});\
           way[\"leisure\"]({s},{w},{n},{e});\
           way[\"natural\"~\"wood|scrub|grassland|sand|beach|bare_rock|wetland|tree_row\"]({s},{w},{n},{e});\
+          way[\"parking\"]({s},{w},{n},{e});\
           way[\"amenity\"~\"parking|parking_space|bus_station|fuel|car_wash|fountain|marketplace\"]({s},{w},{n},{e});\
           way[\"barrier\"~\"fence|wall|hedge|retaining_wall|city_wall|border_control\"]({s},{w},{n},{e});\
           way[\"boundary\"=\"administrative\"][\"admin_level\"=\"2\"]({s},{w},{n},{e});\
@@ -629,7 +631,14 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
 
         if let Some(btype) = get("building").or_else(|| get("building:part")) {
             let is_part = get("building:part").is_some() && get("building").is_none();
-            if pts.len() >= 3 {
+            if get("parking").is_some() && pts.len() >= 3 {
+            data.landuses.push(OsmLanduse {
+                polygon: pts.clone(),
+                kind: "parking".to_string(),
+            });
+            continue;
+        }
+        if pts.len() >= 3 {
                 let levels = get("building:levels")
                     .and_then(parse_number)
                     .map(|v| v.round().clamp(1.0, 160.0) as u32)
@@ -696,6 +705,9 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
         }
 
         if let Some(hw) = get("highway") {
+            if get("service") == Some("parking_aisle") {
+                data.parking_lines.push(pts.clone());
+            }
             let lanes = get("lanes").and_then(parse_number).map(|v| v.round().clamp(1.0, 8.0) as u32);
             let width_m = get("width")
                 .and_then(parse_number)
@@ -751,7 +763,14 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
         }
 
         if get("natural") == Some("water") || get("landuse") == Some("reservoir") || get("amenity") == Some("fountain") {
-            if pts.len() >= 3 {
+            if get("parking").is_some() && pts.len() >= 3 {
+            data.landuses.push(OsmLanduse {
+                polygon: pts.clone(),
+                kind: "parking".to_string(),
+            });
+            continue;
+        }
+        if pts.len() >= 3 {
                 let wt = get("water")
                     .or_else(|| get("amenity"))
                     .unwrap_or("lake")
@@ -815,6 +834,13 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
             continue;
         }
 
+        if get("parking").is_some() && pts.len() >= 3 {
+            data.landuses.push(OsmLanduse {
+                polygon: pts.clone(),
+                kind: "parking".to_string(),
+            });
+            continue;
+        }
         if pts.len() >= 3 {
             let kind = get("landuse")
                 .or_else(|| get("leisure"))

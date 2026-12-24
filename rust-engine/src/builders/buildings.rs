@@ -2902,6 +2902,92 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             }
         }
 
+        // Rooftop stairwell exit bulkhead (`будка выхода на крышу`) on buildings taller than 4 floors!
+        let est_floors_built = wall_h / level_h.max(1);
+        if est_floors_built >= 5 && resolved_roof == "flat" && !is_church && !is_windowless {
+            if let Some((pdx, pdz, ix, iz, tx, tz, pod_depth, pod_half, sf, _)) = podjezd_frame {
+                let stair_lat = if pod_half >= 2 { -2 } else { -1 };
+                let roof_y = top_y + 1;
+                let stair_start_d = 2;
+                let stair_end_d = (stair_start_d + level_h).min(pod_depth);
+                let head_d = stair_end_d;
+                let hx = pdx + ix * head_d + tx * stair_lat;
+                let hz = pdz + iz * head_d + tz * stair_lat;
+                let door_x = hx + tx;
+                let door_z = hz + tz;
+
+                if is_in(hx, hz) && is_in(door_x, door_z) && roof_y + 4 <= 316 {
+                    // Open stairwell hatch straight through the flat roof slab so players walk right up!
+                    for d_open in stair_start_d..=head_d {
+                        let ox = pdx + ix * d_open + tx * stair_lat;
+                        let oz = pdz + iz * d_open + tz * stair_lat;
+                        if is_in(ox, oz) {
+                            world.set_block_id(ox, roof_y, oz, air_id);
+                            for ry in (roof_y + 1)..=(roof_y + 3) {
+                                world.set_block_id(ox, ry, oz, air_id);
+                            }
+                        }
+                    }
+                    // Continue the final stair step neatly onto roof level
+                    let top_step_x = pdx + ix * (head_d - 1).max(stair_start_d) + tx * stair_lat;
+                    let top_step_z = pdz + iz * (head_d - 1).max(stair_start_d) + tz * stair_lat;
+                    world.set_block_id(top_step_x, top_y, top_step_z, pod_stair_id);
+
+                    // Build solid concrete/masonry roof-access bulkhead walls enclosing the stairwell opening
+                    let d_min = stair_start_d - 1;
+                    let d_max = head_d + 1;
+                    let l_min = stair_lat - 1;
+                    let l_max = stair_lat + 1;
+                    let exit_facing = match (tx, tz) {
+                        (1, 0) => "east",
+                        (-1, 0) => "west",
+                        (0, 1) => "south",
+                        _ => "north",
+                    };
+                    for dd in d_min..=d_max {
+                        for ll in l_min..=l_max {
+                            let bx = pdx + ix * dd + tx * ll;
+                            let bz = pdz + iz * dd + tz * ll;
+                            if !world.in_bounds_xz(bx, bz) {
+                                continue;
+                            }
+                            let is_wall = dd == d_min || dd == d_max || ll == l_min || ll == l_max;
+                            if is_wall {
+                                if bx == door_x && bz == door_z {
+                                    // Real wooden/dark-oak roof access door opening straight onto the roof deck!
+                                    let d_lo = format!("minecraft:dark_oak_door[facing={exit_facing},half=lower,hinge=left]");
+                                    let d_hi = format!("minecraft:dark_oak_door[facing={exit_facing},half=upper,hinge=left]");
+                                    world.set_block(bx, roof_y + 1, bz, &d_lo);
+                                    world.set_block(bx, roof_y + 2, bz, &d_hi);
+                                    world.set_block_id(bx, roof_y + 3, bz, wall_accent_id);
+                                    // Guarantee clear flat walkway right outside the roof door
+                                    let out_x = bx + tx;
+                                    let out_z = bz + tz;
+                                    if world.in_bounds_xz(out_x, out_z) {
+                                        world.set_block_id(out_x, roof_y, out_z, plinth_id);
+                                        world.set_block_id(out_x, roof_y + 1, out_z, air_id);
+                                        world.set_block_id(out_x, roof_y + 2, out_z, air_id);
+                                    }
+                                } else {
+                                    for ry in (roof_y + 1)..=(roof_y + 3) {
+                                        world.set_block_id(bx, ry, bz, plinth_id);
+                                    }
+                                }
+                            } else if dd == head_d && ll == stair_lat {
+                                world.set_block_id(bx, roof_y, bz, plinth_id);
+                                world.set_block_id(bx, roof_y + 1, bz, air_id);
+                                world.set_block_id(bx, roof_y + 2, bz, air_id);
+                                world.set_block_id(bx, roof_y + 3, bz, lantern_id);
+                            }
+                            // Neat flat concrete slab roof cap on the rooftop exit bulkhead
+                            world.set_block_id(bx, roof_y + 4, bz, roof_trim_id);
+                        }
+                    }
+                    let _ = sf;
+                }
+            }
+        }
+
         // Place custom glowing item-frame address plaque + wall sign on EVERY house/building!
         // (If a tiny building had no door_pos, pick the best road-facing exterior wall cell for its plaque.)
         let anchor_pos: Option<(i32, i32)> = door_pos.or_else(|| {

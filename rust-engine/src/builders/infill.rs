@@ -352,9 +352,9 @@ pub fn synthesize_missing_buildings(
             }
         }
     }
-    // Block parking-lot & electrical-substation POINT nodes (+16m radius) so untagged lots/transformers never become houses!
-    let p_rad = (16.0 / scale).ceil() as i32;
-    let p_rad_f = 16.0 / scale;
+    // Block parking-lot & electrical-substation POINT nodes (+28m radius for parking lots, +16m for substations)!
+    let p_rad = (28.0 / scale).ceil() as i32;
+    let p_rad_f = 28.0 / scale;
     for &(px, pz) in &osm.parking_nodes {
         let x0 = (px.floor() as i32 - p_rad).max(0);
         let x1 = (px.ceil() as i32 + p_rad).min(width as i32 - 1);
@@ -366,6 +366,27 @@ pub fn synthesize_missing_buildings(
                 let d = ((x as f64 + 0.5 - px).powi(2) + (z as f64 + 0.5 - pz).powi(2)).sqrt();
                 if d <= p_rad_f {
                     blocked[z * width + x] = true;
+                }
+            }
+        }
+    }
+    // Block service=parking_aisle lanes (+18m buffer — catches supermarket & city parking lots even without polygons!)
+    let aisle_hw = 18.0 / scale;
+    let aisle_pad = aisle_hw.ceil() as i32;
+    for pts in &osm.parking_lines {
+        for i in 0..pts.len().saturating_sub(1) {
+            let (ax, az) = pts[i];
+            let (bx, bz) = pts[i + 1];
+            let x0 = (ax.min(bx).floor() as i32 - aisle_pad).max(0);
+            let x1 = (ax.max(bx).ceil() as i32 + aisle_pad).min(width as i32 - 1);
+            let z0 = (az.min(bz).floor() as i32 - aisle_pad).max(0);
+            let z1 = (az.max(bz).ceil() as i32 + aisle_pad).min(length as i32 - 1);
+            if x1 < x0 || z1 < z0 { continue; }
+            for z in (z0 as usize)..=(z1 as usize) {
+                for x in (x0 as usize)..=(x1 as usize) {
+                    if dist_point_to_segment(x as f64 + 0.5, z as f64 + 0.5, ax, az, bx, bz) <= aisle_hw {
+                        blocked[z * width + x] = true;
+                    }
                 }
             }
         }
@@ -461,9 +482,14 @@ pub fn synthesize_missing_buildings(
         }
     }
 
-    // Block ALL roads & waterways (+ generous verge clearance so roads never turn into roofs!)
+    // Block ALL roads & waterways (+ generous verge clearance so NO building spawns on a street or intersection island!)
     for r in &osm.roads {
-        let half_w = (r.width_m / scale * 0.5).clamp(1.0, 14.0) + (2.6 / scale);
+        let extra_m = match r.highway_type.as_str() {
+            "motorway" | "motorway_link" | "trunk" | "trunk_link" | "primary" | "primary_link" => 8.5,
+            "secondary" | "secondary_link" | "tertiary" | "tertiary_link" => 6.8,
+            _ => 5.2,
+        };
+        let half_w = (r.width_m / scale * 0.5).clamp(1.2, 16.0) + (extra_m / scale);
         let pad = half_w.ceil() as i32;
         for i in 0..r.points.len().saturating_sub(1) {
             let (ax, az) = r.points[i];
@@ -571,7 +597,7 @@ pub fn synthesize_missing_buildings(
     // 4-connected flood-fill to extract REAL roof blobs & fit PCA-oriented footprints!
     let mut visited = vec![false; width * length];
     let px_area_m2 = scale * scale;
-    let min_area_m2 = 24.0;
+    let min_area_m2 = 38.0;
     let max_area_m2 = 6000.0;
     let min_px = (min_area_m2 / px_area_m2).ceil().max(4.0) as usize;
     let max_px = (max_area_m2 / px_area_m2).floor().max(25.0) as usize;
@@ -681,8 +707,8 @@ pub fn synthesize_missing_buildings(
             if solidity < min_sol || aspect > 12.0 {
                 continue;
             }
-            // Reject tiny thin walls (< 3.8m wide)
-            if obb_wid * scale < 3.8 || obb_len * scale < 4.4 {
+            // Reject tiny car/kiosk/road-island fragments (< 4.8m wide)
+            if obb_wid * scale < 4.8 || obb_len * scale < 5.5 {
                 continue;
             }
 
@@ -712,6 +738,35 @@ pub fn synthesize_missing_buildings(
             // Slightly tighten oriented box so MC footprint matches visual roof tightly
             let pad = 0.35;
             let poly = rotated_rect_bounds(cx, cz, ux, uz, min_u + pad, max_u - pad, min_v + pad, max_v - pad);
+
+            // CRITICAL: reject candidate if centroid, ANY corner, or ANY edge midpoint enters a blocked road/parking/airport zone!
+            let mut hits_blocked = false;
+            let checks = [
+                (cx, cz),
+                poly[0],
+                poly[1],
+                poly[2],
+                poly[3],
+                ((poly[0].0 + poly[1].0) * 0.5, (poly[0].1 + poly[1].1) * 0.5),
+                ((poly[1].0 + poly[2].0) * 0.5, (poly[1].1 + poly[2].1) * 0.5),
+                ((poly[2].0 + poly[3].0) * 0.5, (poly[2].1 + poly[3].1) * 0.5),
+                ((poly[3].0 + poly[0].0) * 0.5, (poly[3].1 + poly[0].1) * 0.5),
+            ];
+            for (qx, qz) in checks {
+                let ix = qx.floor() as i32;
+                let iz = qz.floor() as i32;
+                if ix < 0 || iz < 0 || ix >= width as i32 || iz >= length as i32 {
+                    hits_blocked = true;
+                    break;
+                }
+                if blocked[iz as usize * width + ix as usize] {
+                    hits_blocked = true;
+                    break;
+                }
+            }
+            if hits_blocked {
+                continue;
+            }
             let is_long_hall = area_m2 >= 260.0 && (aspect >= 2.2 || area_m2 >= 750.0);
             let levels = if area_m2 >= 750.0 || is_long_hall {
                 2
