@@ -132,7 +132,7 @@ fn run(config_path: &Path) -> Result<(), String> {
         .connect_timeout(Duration::from_secs(8))
         .tcp_nodelay(true)
         .pool_max_idle_per_host(4)
-        .user_agent("TerraForge-Obsidian/1.4.3 (Minecraft Real World Generator)")
+        .user_agent("TerraForge-Obsidian/1.6.0 (Minecraft Real World Generator)")
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -154,8 +154,17 @@ fn run(config_path: &Path) -> Result<(), String> {
                 cache_dir.as_deref(),
             ) {
                 Ok(g) => {
+                    let emin = g.iter().cloned().fold(f64::INFINITY, f64::min);
+                    let emax = g.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                    let span = (emax - emin).max(0.0);
+                    emit_progress(
+                        "dem",
+                        24.0,
+                        &format!(
+                            "DEM elevation decoded ({emin:.0}–{emax:.0} m, relief span {span:.0} m)."
+                        ),
+                    );
                     elev_grid = Some(g);
-                    emit_progress("dem", 24.0, "DEM elevation decoded and interpolated.");
                 }
                 Err(e) => {
                     warnings.push(format!("Рельеф (AWS Terrarium DEM) не загрузился — использована плоская основа: {e}"));
@@ -308,7 +317,7 @@ fn run(config_path: &Path) -> Result<(), String> {
     let signs_placed = builders::buildings::build_buildings(&mut world, &final_osm, &cfg);
 
     emit_progress("vegetation", 86.0, "Planting OSM trees, custom canopies, forests & flora...");
-    builders::vegetation::build_vegetation(&mut world, &final_osm, &cfg);
+    builders::vegetation::build_vegetation(&mut world, &final_osm, sat_grid.as_deref(), &cfg);
 
     emit_progress("details", 89.0, "Placing street furniture, parks, yard fences & micro-details...");
     builders::details::build_details(&mut world, &final_osm, &cfg);

@@ -1160,8 +1160,9 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
     let mid_lat = (cfg.bbox.south + cfg.bbox.north) * 0.5;
     let mid_lon = (cfg.bbox.west + cfg.bbox.east) * 0.5;
 
-    // Pre-collect road sample points for smart street-facing door placement!
+    // Pre-collect road sample points & named streets for street-facing entrances and real fallback addresses!
     let mut road_pts: Vec<(f64, f64)> = Vec::new();
+    let mut named_roads: Vec<(&str, &[(f64, f64)])> = Vec::new();
     for r in &osm.roads {
         for &(rx, rz) in &r.points {
             road_pts.push((rx, rz));
@@ -1171,17 +1172,51 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             let (bx, bz) = r.points[i + 1];
             road_pts.push(((ax + bx) * 0.5, (az + bz) * 0.5));
         }
+        if let Some(ref rname) = r.name {
+            let trimmed = rname.trim();
+            if !trimmed.is_empty() && r.points.len() >= 2 {
+                named_roads.push((trimmed, &r.points));
+            }
+        }
+    }
+
+    // Track used house numbers per normalized street so synthesized numbers on unnumbered houses never collide!
+    let mut used_nums_by_street: std::collections::HashMap<String, std::collections::HashSet<u32>> =
+        std::collections::HashMap::new();
+    let mut street_seq_counter: std::collections::HashMap<String, (u32, u32)> =
+        std::collections::HashMap::new(); // (next_odd, next_even)
+    for b_pre in &osm.buildings {
+        if let (Some(ref st), Some(ref num)) = (&b_pre.addr_street, &b_pre.addr_housenumber) {
+            if let Ok(n) = num.trim().chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u32>() {
+                used_nums_by_street
+                    .entry(format_street_full(st).to_lowercase())
+                    .or_default()
+                    .insert(n);
+            }
+        }
+    }
+    for poi_pre in &osm.pois {
+        if let (Some(ref st), Some(ref num)) = (&poi_pre.addr_street, &poi_pre.addr_housenumber) {
+            if let Ok(n) = num.trim().chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u32>() {
+                used_nums_by_street
+                    .entry(format_street_full(st).to_lowercase())
+                    .or_default()
+                    .insert(n);
+            }
+        }
     }
 
     // Functional interior furniture block IDs
     let table_id = world.intern_block("minecraft:oak_fence");
     let table_top_id = world.intern_block("minecraft:white_carpet");
     let carpet_id = world.intern_block("minecraft:light_gray_carpet");
+    let lobby_mat_id = world.intern_block("minecraft:gray_carpet");
     let bookshelf_id = world.intern_block("minecraft:bookshelf");
     let crafting_id = world.intern_block("minecraft:crafting_table");
     let furnace_id = world.intern_block("minecraft:furnace");
     let barrel_id = world.intern_block("minecraft:barrel");
-    let stair_id = world.intern_block("minecraft:oak_stairs[facing=south]");
+    let elevator_frame_id = world.intern_block("minecraft:iron_block");
+    let lobby_tile_alt_id = world.intern_block("minecraft:smooth_stone");
     let stoop_slab_id = world.intern_block("minecraft:smooth_stone_slab");
     let planter_moss_id = world.intern_block("minecraft:moss_block");
     let planter_flower_id = world.intern_block("minecraft:poppy");
@@ -1261,6 +1296,83 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         } else {
             b.building_type.as_str()
         };
+
+        // Resolve real nearest street name & sequential house number for EVERY house/building lacking OSM address tags
+        let (bcx_addr, bcz_addr) = polygon_center(&b.polygon);
+        if matched_num.is_none() || matched_street.is_none() {
+            let near_r = (18.0 / scale).max(6.0);
+            let mut best_poi_d = near_r;
+            let mut best_poi: Option<&crate::sources::osm::OsmPoi> = None;
+            for poi in &osm.pois {
+                if poi.addr_housenumber.is_none() && poi.addr_street.is_none() {
+                    continue;
+                }
+                let d = ((poi.x - bcx_addr).powi(2) + (poi.z - bcz_addr).powi(2)).sqrt();
+                if d < best_poi_d {
+                    best_poi_d = d;
+                    best_poi = Some(poi);
+                }
+            }
+            if let Some(poi) = best_poi {
+                if matched_num.is_none() && poi.addr_housenumber.is_some() {
+                    matched_num = poi.addr_housenumber.clone();
+                }
+                if matched_street.is_none() && poi.addr_street.is_some() {
+                    matched_street = poi.addr_street.clone();
+                }
+            }
+        }
+        let mut road_side_odd = (b.id & 1) == 1;
+        if matched_street.is_none() && !named_roads.is_empty() {
+            let max_street_d = (140.0 / scale).max(32.0);
+            let mut best_d = max_street_d;
+            let mut best_name: Option<&str> = None;
+            for &(rname, pts) in &named_roads {
+                for seg in 0..pts.len().saturating_sub(1) {
+                    let (ax, az) = pts[seg];
+                    let (bx, bz) = pts[seg + 1];
+                    let d = crate::builders::dist_point_to_segment(bcx_addr, bcz_addr, ax, az, bx, bz);
+                    if d < best_d {
+                        best_d = d;
+                        best_name = Some(rname);
+                        let cross = (bx - ax) * (bcz_addr - az) - (bz - az) * (bcx_addr - ax);
+                        road_side_odd = cross >= 0.0;
+                    }
+                }
+            }
+            if let Some(rn) = best_name {
+                matched_street = Some(rn.to_string());
+            }
+        }
+        let skip_auto_num = matches!(
+            effective_btype,
+            "garage" | "garages" | "shed" | "silo" | "bunker" | "roof" | "carport"
+        ) || b.is_part;
+        if matched_num.is_none() && !skip_auto_num {
+            let key = matched_street
+                .as_deref()
+                .map(|s| format_street_full(s).to_lowercase())
+                .unwrap_or_else(|| "__default__".to_string());
+            let used = used_nums_by_street.entry(key.clone()).or_default();
+            let ctr = street_seq_counter.entry(key).or_insert((1, 2));
+            let picked = if road_side_odd {
+                while used.contains(&ctr.0) {
+                    ctr.0 += 2;
+                }
+                let v = ctr.0;
+                ctr.0 += 2;
+                v
+            } else {
+                while used.contains(&ctr.1) {
+                    ctr.1 += 2;
+                }
+                let v = ctr.1;
+                ctr.1 += 2;
+                v
+            };
+            used.insert(picked);
+            matched_num = Some(picked.to_string());
+        }
         let floor_h_m = floor_height_for_type(
             effective_btype,
             matched_cat.as_deref(),
@@ -1604,9 +1716,24 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     (((x - cx) as f64).powi(2) + ((z - z1) as f64).powi(2)).sqrt()
                 };
 
+                // Strongly prefer a wall cell with enough straight interior depth behind it for a real подъезд!
+                let mut interior_depth = 0i32;
+                for kd in 1..=7 {
+                    if is_in(x - dnx * kd, z - dnz * kd) {
+                        interior_depth += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let depth_bonus = if !is_retail && wall_h >= level_h * 2 && interior_depth < 5 {
+                    (5 - interior_depth) as f64 * 14.0
+                } else {
+                    0.0
+                };
+
                 // Mild preference for closer elevation match so you don't step off a cliff
                 let height_diff = (out_sy - base_y).abs() as f64 * 4.5;
-                let total_score = dist_score + height_diff + flank_penalty + tight_wall_penalty;
+                let total_score = dist_score + height_diff + flank_penalty + tight_wall_penalty + depth_bonus;
                 if total_score < best_score {
                     best_score = total_score;
                     door_pos = Some((x, z));
@@ -1647,6 +1774,84 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         } else {
             None
         };
+
+        let name_lower = matched_name.as_deref().unwrap_or("").to_lowercase();
+        let is_church = matches!(
+            b.building_type.as_str(),
+            "church" | "cathedral" | "chapel"
+        ) || matched_cat.as_deref() == Some("place_of_worship")
+            || name_lower.contains("церков")
+            || name_lower.contains("храм")
+            || name_lower.contains("собор")
+            || name_lower.contains("часовн")
+            || name_lower.contains("church")
+            || name_lower.contains("cathedral");
+
+        // Precompute door-anchored ПОДЪЕЗД coordinate frame so the exterior entrance ALWAYS opens straight into the подъезд!
+        let podjezd_frame: Option<(i32, i32, i32, i32, i32, i32, i32, i32, &'static str, bool)> =
+            if !is_retail && !is_church && !is_windowless && wall_h >= level_h * 2 && fw >= 8 && fl >= 8 {
+                door_pos.and_then(|(dx, dz)| {
+                    let (dnx, dnz) = if !is_in(dx, dz + 1) {
+                        (0, 1)
+                    } else if !is_in(dx, dz - 1) {
+                        (0, -1)
+                    } else if !is_in(dx + 1, dz) {
+                        (1, 0)
+                    } else {
+                        (-1, 0)
+                    };
+                    let ix = -dnx;
+                    let iz = -dnz;
+                    let tx = -dnz;
+                    let tz = dnx;
+                    // Measure clear straight interior depth behind entrance door
+                    let mut avail_depth = 0i32;
+                    for kd in 1..=(level_h + 6) {
+                        if is_in(dx + ix * kd, dz + iz * kd) && is_interior_col(dx + ix * kd, dz + iz * kd) {
+                            avail_depth = kd;
+                        } else {
+                            break;
+                        }
+                    }
+                    if avail_depth < 4 {
+                        return None;
+                    }
+                    let pod_depth = avail_depth.min(level_h + 3);
+                    // Check available lateral half-width around the door axis
+                    let mut left_w = 0i32;
+                    let mut right_w = 0i32;
+                    for kl in 1..=2 {
+                        if is_interior_col(dx + ix * 2 - tx * kl, dz + iz * 2 - tz * kl) {
+                            left_w = kl;
+                        } else {
+                            break;
+                        }
+                    }
+                    for kr in 1..=2 {
+                        if is_interior_col(dx + ix * 2 + tx * kr, dz + iz * 2 + tz * kr) {
+                            right_w = kr;
+                        } else {
+                            break;
+                        }
+                    }
+                    let pod_half = left_w.min(right_w).min(2).max(1);
+                    let stair_facing = match (ix, iz) {
+                        (0, -1) => "north",
+                        (0, 1) => "south",
+                        (-1, 0) => "west",
+                        _ => "east",
+                    };
+                    let floors_cnt = (wall_h / level_h).max(1);
+                    let has_elevator = floors_cnt >= 5 && pod_half >= 2 && pod_depth >= 5;
+                    Some((dx, dz, ix, iz, tx, tz, pod_depth, pod_half, stair_facing, has_elevator))
+                })
+            } else {
+                None
+            };
+        let pod_stair_id = podjezd_frame
+            .map(|(_, _, _, _, _, _, _, _, sf, _)| world.intern_block(&format!("minecraft:stone_brick_stairs[facing={sf}]")))
+            .unwrap_or_else(|| world.intern_block("minecraft:stone_brick_stairs[facing=south]"));
+        let fallback_stair_id = world.intern_block("minecraft:oak_stairs[facing=south]");
 
         // Assemble each column from modular facade/roof/interior/detail pieces
         for &(x, z) in &footprint {
@@ -1854,69 +2059,148 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     }
                 }
             } else if cfg.buildings.interiors {
-                // Functional подъезд (entrance stairwell/lobby) + separated apartments & rooms with REAL wooden doors!
+                // Functional DOOR-ANCHORED ПОДЪЕЗД (vestibule -> tiled lobby -> mailboxes -> elevator -> oriented stairwell -> apartment doors!)
                 let rx = x - x0;
                 let rz = z - z0;
                 let room_span = 6;
-                let is_apartment_bldg = !is_retail && wall_h >= level_h * 2 && fw >= 10 && fl >= 10;
+                let is_apartment_bldg = podjezd_frame.is_some();
 
                 // Protect column immediately behind exterior door(s) so partitions never block entry
                 let near_ext_door = [door_pos, second_door_pos].into_iter().flatten().any(|(dx, dz)| {
                     (x - dx).abs() + (z - dz).abs() == 1
                 });
 
-                // Dedicated stairwell shaft & подъезд lobby landing
-                let has_stairs = wall_h >= level_h * 2 && fw >= 7 && fl >= 7;
-                let is_podjezd_zone = is_apartment_bldg && rx >= 1 && rx <= 3;
-                let is_stair_col = has_stairs && rx == 2 && rz >= 2 && rz < 2 + level_h;
-                let is_stair_clear = has_stairs && rx == 2 && (rz == 1 || rz == 2 + level_h);
-                let is_stair_rail = is_podjezd_zone
-                    && (rx == 1 || rx == 3)
-                    && rz >= 3
-                    && rz < 2 + level_h
-                    && !(rx == 3 && rz % room_span == 3); // Leave gap in front of apartment door!
-                let stair_step = rz - 2;
+                // Compute cell coordinates inside the door-anchored подъезд coordinate frame
+                let mut is_podjezd_zone = false;
+                let mut is_podjezd_wall = false;
+                let mut is_pod_stair = false;
+                let mut is_pod_stair_clear = false;
+                let mut is_pod_stair_rail = false;
+                let mut is_pod_mailbox = false;
+                let mut is_pod_notice = false;
+                let mut is_pod_elevator_wall = false;
+                let mut is_pod_elevator_door = false;
+                let mut is_pod_elevator_shaft = false;
+                let mut is_pod_apt_door = false;
+                let mut pod_door_facing: &'static str = "east";
+                let mut pod_depth_cur = 0i32;
+                let mut pod_lat_cur = 0i32;
+                let mut pod_stair_step = 0i32;
 
-                // Dividing walls: подъезд wall (rx == 4) + apartment/room partitions
-                let is_podjezd_wall = is_apartment_bldg && rx == 4;
-                let is_part_x = if is_apartment_bldg {
-                    rx > 4 && rx < (fw as i32 - 3) && ((rx - 4) % room_span == 0)
-                } else {
-                    fw >= 10 && rx > 2 && rx < (fw as i32 - 3) && (rx % room_span == 0)
-                };
-                let is_part_z = if is_apartment_bldg {
-                    rx >= 5 && fl >= 10 && rz > 2 && rz < (fl as i32 - 3) && (rz % room_span == 0)
-                } else {
-                    fl >= 10 && rz > 2 && rz < (fl as i32 - 3) && (rz % room_span == 0)
-                };
+                if let Some((pdx, pdz, ix, iz, tx, tz, pod_depth, pod_half, sf, has_elev)) = podjezd_frame {
+                    let depth = (x - pdx) * ix + (z - pdz) * iz;
+                    let lat = (x - pdx) * tx + (z - pdz) * tz;
+                    pod_depth_cur = depth;
+                    pod_lat_cur = lat;
 
-                // Only place interior/apartment doors when BOTH sides are strictly open interior cells (never facing a wall!)
+                    if depth >= 1 && depth <= pod_depth && lat.abs() <= pod_half {
+                        is_podjezd_zone = true;
+                        // Oriented staircase rising away from entrance landing (depth == 1 stays wide flat lobby!)
+                        let stair_start_d = 2;
+                        let stair_end_d = (stair_start_d + level_h).min(pod_depth);
+                        if lat == -1 && depth >= stair_start_d && depth < stair_end_d {
+                            is_pod_stair = true;
+                            pod_stair_step = depth - stair_start_d;
+                        } else if lat == -1 && (depth == 1 || depth == stair_end_d) {
+                            is_pod_stair_clear = true;
+                        }
+                        // Safety railing on upper landings beside stairwell opening (gap at apartment doors!)
+                        if lat == 0 && depth >= stair_start_d && depth < stair_end_d {
+                            is_pod_stair_rail = true;
+                        }
+                        // Elevator shaft tucked on the right side of the lobby (5+ floor buildings)
+                        if has_elev && lat == pod_half && (depth == 3 || depth == 4) {
+                            is_pod_elevator_shaft = true;
+                        }
+                        if has_elev && lat == pod_half - 1 && depth == 3 {
+                            is_pod_elevator_door = true;
+                            pod_door_facing = match (tx, tz) {
+                                (1, 0) => "west",
+                                (-1, 0) => "east",
+                                (0, 1) => "north",
+                                _ => "south",
+                            };
+                        }
+                        if has_elev && lat == pod_half && depth == 2 {
+                            is_pod_elevator_wall = true;
+                        }
+                        // Ground-floor mailboxes & bulletin board on right wall of vestibule (never blocking entry!)
+                        if !has_elev && lat == pod_half && depth == 1 && !near_ext_door {
+                            is_pod_mailbox = true;
+                        }
+                        if lat == pod_half && depth == 2 && !near_ext_door {
+                            is_pod_notice = true;
+                        }
+                        let _ = sf;
+                    } else if (depth >= 1 && depth <= pod_depth && lat.abs() == pod_half + 1)
+                        || (depth == pod_depth + 1 && lat.abs() <= pod_half + 1)
+                    {
+                        // Solid enclosing wall separating подъезд from apartments!
+                        is_podjezd_wall = true;
+                        // Apartment doors opening straight from подъезд landing into separate apartments!
+                        let side_apt_door = lat.abs() == pod_half + 1 && depth == 1 && is_interior_col(x, z);
+                        let back_apt_door = depth == pod_depth + 1 && lat == 0 && is_interior_col(x, z);
+                        if side_apt_door {
+                            is_pod_apt_door = true;
+                            pod_door_facing = if (lat > 0 && tx != 0) || (lat < 0 && tx == 0) {
+                                if tx != 0 { "east" } else { "south" }
+                            } else {
+                                if tx != 0 { "west" } else { "north" }
+                            };
+                        } else if back_apt_door {
+                            is_pod_apt_door = true;
+                            pod_door_facing = match (ix, iz) {
+                                (0, -1) => "north",
+                                (0, 1) => "south",
+                                (-1, 0) => "west",
+                                _ => "east",
+                            };
+                        }
+                    }
+                }
+
+                // Fallback compact stair only on small non-podjezd multi-story houses
+                let has_small_stairs = !is_apartment_bldg && !is_retail && wall_h >= level_h * 2 && fw >= 7 && fl >= 7;
+                let is_stair_col = is_pod_stair || (has_small_stairs && rx == 2 && rz >= 2 && rz < 2 + level_h);
+                let is_stair_clear = is_pod_stair_clear || (has_small_stairs && rx == 2 && (rz == 1 || rz == 2 + level_h));
+                let stair_step = if is_pod_stair { pod_stair_step } else { rz - 2 };
+                let active_stair_id = if is_pod_stair { pod_stair_id } else { fallback_stair_id };
+
+                // Apartment/room partitions OUTSIDE the подъезд zone
+                let is_part_x = !is_podjezd_zone
+                    && !is_podjezd_wall
+                    && fw >= 10
+                    && rx > 2
+                    && rx < (fw as i32 - 3)
+                    && (rx % room_span == 0);
+                let is_part_z = !is_podjezd_zone
+                    && !is_podjezd_wall
+                    && fl >= 10
+                    && rz > 2
+                    && rz < (fl as i32 - 3)
+                    && (rz % room_span == 0);
+
+                // Only place interior doors when BOTH sides are strictly open interior cells
                 let ew_sides_open = is_interior_col(x - 1, z) && is_interior_col(x + 1, z);
                 let ns_sides_open = is_interior_col(x, z - 1) && is_interior_col(x, z + 1);
-                let is_apt_door = is_podjezd_wall
-                    && rz > 1
-                    && rz < (fl as i32 - 2)
-                    && (rz % room_span == 3)
-                    && ew_sides_open;
                 let is_part_x_door = is_part_x && (rz % room_span == 3) && ew_sides_open;
-                let is_part_z_door = is_part_z
-                    && ns_sides_open
-                    && if is_apartment_bldg {
-                        (rx - 4) % room_span == 3
-                    } else {
-                        rx % room_span == 3
-                    };
-                let is_interior_doorway = (is_apt_door || is_part_x_door || is_part_z_door) && !near_ext_door;
-                let door_axis_facing = if is_apt_door || is_part_x_door { "east" } else { "south" };
+                let is_part_z_door = is_part_z && (rx % room_span == 3) && ns_sides_open;
+                let is_interior_doorway = (is_pod_apt_door || is_part_x_door || is_part_z_door) && !near_ext_door;
+                let door_axis_facing = if is_pod_apt_door {
+                    pod_door_facing
+                } else if is_part_x_door {
+                    "east"
+                } else {
+                    "south"
+                };
                 let is_partition = (is_podjezd_wall || is_part_x || is_part_z) && !is_interior_doorway && !near_ext_door;
 
                 // Keep doorway approaches clear of furniture, beds & shelves
-                let adj_rx = if is_apartment_bldg { (rx - 4).max(0) } else { rx };
-                let rlx = adj_rx.rem_euclid(room_span);
+                let rlx = rx.rem_euclid(room_span);
                 let rlz = rz.rem_euclid(room_span);
                 let near_int_door = ((rlx == 1 || rlx == room_span - 1) && rlz == 3)
                     || ((rlz == 1 || rlz == room_span - 1) && rlx == 3);
-                let room_id = (adj_rx / room_span) * 31 + (rz / room_span) * 17 + (b.id as i32);
+                let room_id = (rx / room_span) * 31 + (rz / room_span) * 17 + (b.id as i32);
 
                 for y in start_y..=top_y {
                     let rel_y = y - start_y;
@@ -1926,20 +2210,35 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     if rel_y == 0 || in_floor_y == 0 {
                         if is_stair_col && floor_idx > 0 && stair_step >= 1 {
                             world.set_block_id(x, y, z, air_id);
-                        } else if is_podjezd_zone {
-                            // Stone/tiled подъезд landing floor
-                            world.set_block_id(x, y, z, plinth_id);
+                        } else if is_pod_elevator_shaft && floor_idx > 0 {
+                            world.set_block_id(x, y, z, air_id);
+                        } else if is_podjezd_zone || is_podjezd_wall {
+                            // Classic checkered stone/smooth-stone подъезд landing tile!
+                            let tile = if (x + z) % 2 == 0 { plinth_id } else { lobby_tile_alt_id };
+                            world.set_block_id(x, y, z, tile);
                         } else if is_retail && floor_idx == 0 {
-                            // Clean tiled shop floor (white/gray checkerboard, lime for pharmacy, wood for cafe!)
                             let tile = if (x + z) % 2 == 0 { shop_tile_a_id } else { shop_tile_b_id };
                             world.set_block_id(x, y, z, tile);
                         } else {
                             world.set_block_id(x, y, z, floor_id);
                         }
+                    } else if is_pod_elevator_shaft {
+                        world.set_block_id(x, y, z, air_id);
+                    } else if is_pod_elevator_wall {
+                        world.set_block_id(x, y, z, elevator_frame_id);
+                    } else if is_pod_elevator_door && (in_floor_y == 1 || in_floor_y == 2) {
+                        if floor_idx * level_h + 2 <= top_y - start_y {
+                            let half = if in_floor_y == 1 { "lower" } else { "upper" };
+                            let edoor = format!("minecraft:dark_oak_door[facing={pod_door_facing},half={half},hinge=left]");
+                            world.set_block(x, y, z, &edoor);
+                        } else {
+                            world.set_block_id(x, y, z, elevator_frame_id);
+                        }
+                    } else if is_pod_elevator_door && in_floor_y >= 3 {
+                        world.set_block_id(x, y, z, elevator_frame_id);
                     } else if is_stair_col && in_floor_y == stair_step + 1 && floor_idx * level_h + level_h < top_y - start_y {
-                        world.set_block_id(x, y, z, stair_id);
+                        world.set_block_id(x, y, z, active_stair_id);
                     } else if is_interior_doorway && !is_stair_col && !is_stair_clear && (in_floor_y == 1 || in_floor_y == 2) {
-                        // Only place door when BOTH halves fit cleanly below the roof slab
                         let floor_base_rel = floor_idx * level_h;
                         if floor_base_rel + 2 <= top_y - start_y {
                             let half = if in_floor_y == 1 { "lower" } else { "upper" };
@@ -1949,26 +2248,35 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                             );
                             world.set_block(x, y, z, &door_str);
                             if in_floor_y == 1 {
-                                let (ddx, ddz) = if door_axis_facing == "east" { (1, 0) } else { (0, 1) };
+                                let (ddx, ddz) = match door_axis_facing {
+                                    "east" => (1, 0),
+                                    "west" => (-1, 0),
+                                    "north" => (0, -1),
+                                    _ => (0, 1),
+                                };
                                 placed_doors.push((x, y, z, ddx, ddz, wall_accent_id));
                             }
                         } else {
                             world.set_block_id(x, y, z, wall_accent_id);
                         }
                     } else if is_interior_doorway && !is_stair_col && !is_stair_clear && in_floor_y >= 3 {
-                        // Clean frame header above wooden door
                         world.set_block_id(x, y, z, wall_accent_id);
                     } else if is_partition && !is_stair_col && !is_stair_clear {
                         world.set_block_id(x, y, z, wall_accent_id);
-                    } else if is_stair_rail && floor_idx > 0 && in_floor_y == 1 && !near_ext_door {
-                        // Guardrail beside stairwell opening on upper подъезд landings
+                    } else if is_pod_stair_rail && floor_idx > 0 && in_floor_y == 1 && !near_ext_door {
                         world.set_block_id(x, y, z, balcony_rail_id);
-                    } else if is_podjezd_zone && floor_idx == 0 && rx == 1 && rz == 2 && in_floor_y == 1 && !near_ext_door {
-                        // Ground-floor подъезд mailboxes / utility cabinet
+                    } else if is_podjezd_zone && floor_idx == 0 && pod_depth_cur == 1 && pod_lat_cur == 0 && in_floor_y == 1 {
+                        // Doormat right inside the подъезд entrance!
+                        world.set_block_id(x, y, z, lobby_mat_id);
+                    } else if is_pod_mailbox && floor_idx == 0 && in_floor_y == 1 {
+                        // Ground-floor подъезд mailbox bank
                         world.set_block_id(x, y, z, barrel_id);
+                    } else if is_pod_notice && floor_idx == 0 && in_floor_y == 2 {
+                        // Notice/intercom panel
+                        world.set_block_id(x, y, z, bookshelf_id);
                     } else if cfg.buildings.interior_lighting
                         && in_floor_y == level_h - 1
-                        && ((is_podjezd_zone && rx == 2 && rz == 1)
+                        && ((is_podjezd_zone && pod_lat_cur == 0 && (pod_depth_cur == 1 || pod_depth_cur == 3))
                             || (is_retail && floor_idx == 0 && rx % 3 == 1 && rz % 3 == 1)
                             || (!is_podjezd_zone && rlx == 3 && rlz == 3))
                     {
@@ -2153,18 +2461,6 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
 
         // Detailed Church / Cathedral Towers, Golden Onion Domes, Bell-Tower (колокольня) & Gilded Crosses!
         // (Random chimney sticks & naked iron_bars poles on regular houses/towers removed cleanly!)
-        let name_lower = matched_name.as_deref().unwrap_or("").to_lowercase();
-        let is_church = matches!(
-            b.building_type.as_str(),
-            "church" | "cathedral" | "chapel"
-        ) || matched_cat.as_deref() == Some("place_of_worship")
-            || name_lower.contains("церков")
-            || name_lower.contains("храм")
-            || name_lower.contains("собор")
-            || name_lower.contains("часовн")
-            || name_lower.contains("church")
-            || name_lower.contains("cathedral");
-
         if is_church {
             let drum_id = world.intern_block("minecraft:white_terracotta");
             let drum_trim_id = world.intern_block("minecraft:smooth_quartz");
@@ -2389,8 +2685,39 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             }
         }
 
-        // Place real Minecraft wall sign next to the entrance with OSM shop name, type, street & house number!
-        if let Some((dx, dz)) = door_pos {
+        // Place custom glowing item-frame address plaque + wall sign on EVERY house/building!
+        // (If a tiny building had no door_pos, pick the best road-facing exterior wall cell for its plaque.)
+        let anchor_pos: Option<(i32, i32)> = door_pos.or_else(|| {
+            if skip_auto_num || footprint.len() < 4 {
+                return None;
+            }
+            let mut best: Option<(i32, i32)> = None;
+            let mut best_d = f64::MAX;
+            for &(x, z) in &footprint {
+                let ow = !is_in(x - 1, z);
+                let oe = !is_in(x + 1, z);
+                let on = !is_in(x, z - 1);
+                let os = !is_in(x, z + 1);
+                if (ow as u8 + oe as u8 + on as u8 + os as u8) != 1 {
+                    continue;
+                }
+                let d = if !road_pts.is_empty() {
+                    road_pts
+                        .iter()
+                        .map(|&(rx, rz)| (rx - x as f64).powi(2) + (rz - z as f64).powi(2))
+                        .fold(f64::MAX, f64::min)
+                } else {
+                    (x - cx).pow(2) as f64 + (z - z1).pow(2) as f64
+                };
+                if d < best_d {
+                    best_d = d;
+                    best = Some((x, z));
+                }
+            }
+            best
+        });
+
+        if let Some((dx, dz)) = anchor_pos {
             let has_info = matched_name.is_some() || matched_num.is_some() || matched_street.is_some();
             if has_info {
                 let ow = !is_in(dx - 1, dz);
@@ -2408,40 +2735,8 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 } else {
                     (0, 1, "south")
                 };
-                // Place sign on wall block adjacent to door
-                let lx = dx - snz;
-                let lz = dz + snx;
-                let sx_pos = lx + snx;
-                let sz_pos = lz + snz;
-                let sy_pos = start_y + 2;
-                if is_in(lx, lz) && world.in_bounds(sx_pos, sy_pos, sz_pos) && world.get_block_id(sx_pos, sy_pos, sz_pos) == 0 {
-                    let line1 = matched_name
-                        .as_deref()
-                        .map(|s| truncate_sign(s, 15))
-                        .unwrap_or_default();
-                    let line2 = matched_cat
-                        .as_deref()
-                        .map(poi_category_ru)
-                        .unwrap_or("")
-                        .to_string();
-                    let line3 = matched_street
-                        .as_deref()
-                        .map(format_street_sign)
-                        .unwrap_or_default();
-                    let line4 = matched_num
-                        .as_deref()
-                        .map(|n| truncate_sign(&format!("д. {n}"), 15))
-                        .unwrap_or_default();
 
-                    let sign_state = format!("minecraft:oak_wall_sign[facing={sfacing}]");
-                    world.set_block(sx_pos, sy_pos, sz_pos, &sign_state);
-                    if world.add_sign(sx_pos, sy_pos, sz_pos, [line1, line2, line3, line4]) {
-                        signs_placed += 1;
-                    }
-                }
-
-                // Place glowing item-frame plaque (custom 128x128 shop logo or Russian blue house-number plate!)
-                // Strictly on an adjacent wall block beside the door (NEVER on the door itself!).
+                // 1) Mount the custom glowing item-frame plaque FIRST so signs never steal its prime spot!
                 let frame_kind = if is_church {
                     "church"
                 } else if is_pharmacy {
@@ -2491,6 +2786,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     (t, s)
                 };
 
+                let mut frame_spot: Option<(i32, i32, i32)> = None;
                 if !frame_title.is_empty() || !frame_sub.is_empty() {
                     let mc_facing: u8 = match sfacing {
                         "north" => 2,
@@ -2498,20 +2794,33 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         "west" => 4,
                         _ => 5,
                     };
-                    // Prefer right side of door (offsets +1, +2 for double doors, or -2 far left)
-                    let candidates = [(1i32, start_y + 2), (2i32, start_y + 2), (-2i32, start_y + 2), (1i32, start_y + 3)];
+                    let candidates = [
+                        (1i32, start_y + 2),
+                        (-1i32, start_y + 2),
+                        (2i32, start_y + 2),
+                        (-2i32, start_y + 2),
+                        (1i32, start_y + 3),
+                        (-1i32, start_y + 3),
+                        (0i32, start_y + 3),
+                        (0i32, start_y + 2),
+                    ];
                     for (k, fy) in candidates {
                         let wx = dx + k * snz;
                         let wz = dz - k * snx;
                         let fx = wx + snx;
                         let fz = wz + snz;
-                        if Some((wx, wz)) == second_door_pos || Some((wx, wz)) == door_pos {
+                        if door_pos.is_some() && (Some((wx, wz)) == second_door_pos || (k == 0 && fy <= start_y + 2)) {
                             continue;
                         }
                         if !is_in(wx, wz) || !world.in_bounds(fx, fy, fz) {
                             continue;
                         }
-                        if world.get_block_id(wx, fy, wz) == 0 {
+                        let back_id = world.get_block_id(wx, fy, wz);
+                        if back_id == 0 {
+                            continue;
+                        }
+                        let back_nm = world.block_name(back_id);
+                        if back_nm.contains("_door") {
                             continue;
                         }
                         if world.get_block_id(fx, fy, fz) == 0 {
@@ -2524,6 +2833,54 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                                 title: frame_title.clone(),
                                 subtitle: frame_sub.clone(),
                             });
+                            frame_spot = Some((fx, fy, fz));
+                            break;
+                        }
+                    }
+                }
+
+                // 2) Place complementary oak wall sign on the opposite side of the door (labels Подъезд №1 on apartments!)
+                if door_pos.is_some() {
+                    let sign_candidates = [(-1i32, start_y + 2), (1i32, start_y + 2), (-2i32, start_y + 2), (2i32, start_y + 2)];
+                    for (k, sy_pos) in sign_candidates {
+                        let lx = dx + k * snz;
+                        let lz = dz - k * snx;
+                        let sx_pos = lx + snx;
+                        let sz_pos = lz + snz;
+                        if Some((lx, lz)) == second_door_pos
+                            || Some((lx, lz)) == door_pos
+                            || frame_spot == Some((sx_pos, sy_pos, sz_pos))
+                        {
+                            continue;
+                        }
+                        if is_in(lx, lz) && world.in_bounds(sx_pos, sy_pos, sz_pos) && world.get_block_id(sx_pos, sy_pos, sz_pos) == 0 {
+                            let line1 = if podjezd_frame.is_some() {
+                                "Подъезд 1".to_string()
+                            } else {
+                                matched_name
+                                    .as_deref()
+                                    .map(|s| truncate_sign(s, 15))
+                                    .unwrap_or_default()
+                            };
+                            let line2 = matched_cat
+                                .as_deref()
+                                .map(poi_category_ru)
+                                .unwrap_or("")
+                                .to_string();
+                            let line3 = matched_street
+                                .as_deref()
+                                .map(format_street_sign)
+                                .unwrap_or_default();
+                            let line4 = matched_num
+                                .as_deref()
+                                .map(|n| truncate_sign(&format!("д. {n}"), 15))
+                                .unwrap_or_default();
+
+                            let sign_state = format!("minecraft:oak_wall_sign[facing={sfacing}]");
+                            world.set_block(sx_pos, sy_pos, sz_pos, &sign_state);
+                            if world.add_sign(sx_pos, sy_pos, sz_pos, [line1, line2, line3, line4]) {
+                                signs_placed += 1;
+                            }
                             break;
                         }
                     }

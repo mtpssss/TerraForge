@@ -78,6 +78,8 @@ pub fn generate_procedural_scene(width: usize, length: usize, seed: u64) -> (Vec
         is_bridge: false,
         is_tunnel: false,
         surface: Some("asphalt".to_string()),
+        tracktype: None,
+        name: Some("пр. Центральный".to_string()),
         lanes: Some(2),
     });
     osm.roads.push(OsmRoad {
@@ -87,6 +89,8 @@ pub fn generate_procedural_scene(width: usize, length: usize, seed: u64) -> (Vec
         is_bridge: false,
         is_tunnel: false,
         surface: Some("asphalt".to_string()),
+        tracktype: None,
+        name: Some("ул. Садовая".to_string()),
         lanes: Some(2),
     });
     osm.roads.push(OsmRoad {
@@ -96,6 +100,8 @@ pub fn generate_procedural_scene(width: usize, length: usize, seed: u64) -> (Vec
         is_bridge: true,
         is_tunnel: false,
         surface: Some("asphalt".to_string()),
+        tracktype: None,
+        name: Some("ул. Мостовая".to_string()),
         lanes: Some(2),
     });
     osm.roads.push(OsmRoad {
@@ -104,7 +110,9 @@ pub fn generate_procedural_scene(width: usize, length: usize, seed: u64) -> (Vec
         width_m: 5.5,
         is_bridge: true,
         is_tunnel: false,
-        surface: Some("asphalt".to_string()),
+        surface: Some("gravel".to_string()),
+        tracktype: None,
+        name: Some("ул. Лесная".to_string()),
         lanes: Some(2),
     });
 

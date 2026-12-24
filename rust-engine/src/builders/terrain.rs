@@ -34,8 +34,21 @@ pub fn build_terrain(
         }
     }
 
-    let min_elev = elev.iter().cloned().fold(f64::INFINITY, f64::min);
-    let min_elev = if min_elev.is_finite() { min_elev } else { 0.0 };
+    // Outlier-resistant 1st-percentile min elevation so a single bad DEM pixel never flattens/shifts the map
+    let mut valid_samples: Vec<f64> = Vec::with_capacity((elev.len() / 64).max(16));
+    let stride = (elev.len() / 4096).max(1);
+    for (i, &v) in elev.iter().enumerate() {
+        if i % stride == 0 && v.is_finite() {
+            valid_samples.push(v);
+        }
+    }
+    let min_elev = if valid_samples.is_empty() {
+        0.0
+    } else {
+        valid_samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let idx_p1 = valid_samples.len() / 100;
+        valid_samples[idx_p1]
+    };
 
     // Intern common strata blocks
     let bedrock_id = world.intern_block("minecraft:bedrock");
@@ -54,9 +67,28 @@ pub fn build_terrain(
     let snow_id = world.intern_block("minecraft:snow_block");
     let gravel_id = world.intern_block("minecraft:gravel");
     let tuff_id = world.intern_block("minecraft:tuff");
+    let moss_id = world.intern_block("minecraft:moss_block");
+    let podzol_id = world.intern_block("minecraft:podzol");
+    let coarse_dirt_id = world.intern_block("minecraft:coarse_dirt");
 
     let max_y = cfg.elevation.max_height_y.clamp(80, 318);
     let scale_m = cfg.scale_meters_per_block.max(0.25);
+    // Preserve readable hills/valleys on large scaled-down maps (1:1 stays exact 1:1;
+    // at 1:2..1:10 compress relief gently with scale^0.62 instead of crushing hills flat!).
+    let vert_div = if scale_m > 1.25 {
+        scale_m.powf(0.62)
+    } else {
+        scale_m
+    };
+    // Cap total vertical span cleanly below max_y so extreme mountain ranges never clip flat
+    let max_sample = valid_samples.last().copied().unwrap_or(min_elev);
+    let raw_span_blocks = ((max_sample - min_elev).max(0.0) * cfg.elevation.vertical_exaggeration) / vert_div;
+    let avail_y = (max_y - cfg.elevation.base_height - 4).max(24) as f64;
+    let span_fit = if raw_span_blocks > avail_y {
+        avail_y / raw_span_blocks
+    } else {
+        1.0
+    };
 
     for z in 0..l {
         for x in 0..w {
@@ -64,7 +96,7 @@ pub fn build_terrain(
             let rel_m = (elev[idx] - min_elev).max(0.0);
             let y_f = if cfg.elevation.enabled {
                 cfg.elevation.base_height as f64
-                    + (rel_m * cfg.elevation.vertical_exaggeration) / scale_m
+                    + (rel_m * cfg.elevation.vertical_exaggeration * span_fit) / vert_div
             } else {
                 cfg.elevation.base_height as f64
             };
@@ -76,7 +108,7 @@ pub fn build_terrain(
             let h_r = if x + 1 < w { elev[idx + 1] } else { elev[idx] };
             let h_u = if z > 0 { elev[idx - w] } else { elev[idx] };
             let h_d = if z + 1 < l { elev[idx + w] } else { elev[idx] };
-            let slope = ((h_r - h_l).abs() + (h_d - h_u).abs()) / (2.0 * scale_m);
+            let slope = ((h_r - h_l).abs() + (h_d - h_u).abs()) / (2.0 * vert_div);
 
             let h = hash2d(x as i32, z as i32, cfg.seed);
 
@@ -94,10 +126,28 @@ pub fn build_terrain(
                 if cfg.sources.use_satellite_color && cfg.sources.satellite_blend > 0.1 {
                     let rgb = sat[idx];
                     let matched = nearest_block(GROUND_PALETTE, rgb[0], rgb[1], rgb[2]);
-                    world.intern_block(matched)
+                    let bid = world.intern_block(matched);
+                    // Subtle organic texture variation on natural green hills/plains
+                    if slope >= cfg.elevation.cliff_rock_slope * 0.55 && h % 5 == 0 {
+                        coarse_dirt_id
+                    } else if bid == grass_id && h % 13 == 0 {
+                        moss_id
+                    } else if bid == grass_id && slope > 0.25 && h % 17 == 0 {
+                        podzol_id
+                    } else {
+                        bid
+                    }
+                } else if slope >= cfg.elevation.cliff_rock_slope * 0.55 && h % 4 == 0 {
+                    coarse_dirt_id
+                } else if h % 9 == 0 {
+                    moss_id
                 } else {
                     grass_id
                 }
+            } else if slope >= cfg.elevation.cliff_rock_slope * 0.55 && h % 4 == 0 {
+                coarse_dirt_id
+            } else if h % 9 == 0 {
+                moss_id
             } else {
                 grass_id
             };

@@ -18,6 +18,7 @@ fn parse_block_state(s: &str, data_version: i32) -> NbtTag {
         "minecraft:cherry_leaves" if data_version < 3463 => "minecraft:azalea_leaves",
         "minecraft:cherry_log" if data_version < 3463 => "minecraft:birch_log",
         "minecraft:mud" if data_version < 3105 => "minecraft:dirt",
+        "minecraft:packed_mud" if data_version < 3105 => "minecraft:coarse_dirt",
         "minecraft:mud_bricks" if data_version < 3105 => "minecraft:bricks",
         "minecraft:ochre_froglight" if data_version < 3105 => "minecraft:glowstone",
         _ => base,
@@ -364,7 +365,7 @@ pub fn export_anvil_world(
                 let map_id = if let Some(&id) = map_cache.get(&cache_key) {
                     id
                 } else {
-                    if next_map_id >= 4000 {
+                    if next_map_id >= 16000 {
                         continue;
                     }
                     let id = next_map_id;

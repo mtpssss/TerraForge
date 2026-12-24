@@ -40,6 +40,8 @@ pub struct OsmRoad {
     pub is_bridge: bool,
     pub is_tunnel: bool,
     pub surface: Option<String>,
+    pub tracktype: Option<String>,
+    pub name: Option<String>,
     pub lanes: Option<u32>,
 }
 
@@ -669,6 +671,8 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
                 is_bridge: matches!(get("bridge"), Some("yes") | Some("viaduct") | Some("true")),
                 is_tunnel: matches!(get("tunnel"), Some("yes") | Some("building_passage") | Some("true")),
                 surface: get("surface").map(|s| s.to_string()),
+                tracktype: get("tracktype").map(|s| s.to_string()),
+                name: get("name").or_else(|| get("ref")).map(|s| s.to_string()),
                 lanes,
             });
             continue;
