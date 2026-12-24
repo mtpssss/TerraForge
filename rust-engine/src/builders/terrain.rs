@@ -125,8 +125,41 @@ pub fn build_terrain(
             } else if let Some(sat) = satellite {
                 if cfg.sources.use_satellite_color && cfg.sources.satellite_blend > 0.1 {
                     let rgb = sat[idx];
-                    let matched = nearest_block(GROUND_PALETTE, rgb[0], rgb[1], rgb[2]);
-                    let bid = world.intern_block(matched);
+                    let lum = (rgb[0] as f64 * 0.299) + (rgb[1] as f64 * 0.587) + (rgb[2] as f64 * 0.114);
+                    let max_c = rgb[0].max(rgb[1]).max(rgb[2]) as i32;
+                    let min_c = rgb[0].min(rgb[1]).min(rgb[2]) as i32;
+                    let green_bias = rgb[1] as i32 - rgb[0].max(rgb[2]) as i32;
+
+                    // Lift dark satellite shadows cast by houses & trees into natural green/earth ground
+                    // instead of painting black/mud/deepslate blotches all around every building!
+                    let bid = if lum < 92.0 {
+                        if green_bias >= -4 || (max_c - min_c) < 18 {
+                            if h % 6 == 0 { moss_id } else { grass_id }
+                        } else if h % 3 == 0 {
+                            coarse_dirt_id
+                        } else {
+                            grass_id
+                        }
+                    } else {
+                        let matched = nearest_block(GROUND_PALETTE, rgb[0], rgb[1], rgb[2]);
+                        // Never paint deep black/charcoal/mud blotches from aerial shadows on dry terrain
+                        if matches!(
+                            matched,
+                            "minecraft:mud"
+                                | "minecraft:deepslate"
+                                | "minecraft:gray_terracotta"
+                                | "minecraft:gray_concrete"
+                                | "minecraft:green_terracotta"
+                        ) {
+                            if green_bias >= 0 || lum < 108.0 {
+                                if h % 5 == 0 { moss_id } else { grass_id }
+                            } else {
+                                world.intern_block("minecraft:andesite")
+                            }
+                        } else {
+                            world.intern_block(matched)
+                        }
+                    };
                     // Subtle organic texture variation on natural green hills/plains
                     if slope >= cfg.elevation.cliff_rock_slope * 0.55 && h % 5 == 0 {
                         coarse_dirt_id

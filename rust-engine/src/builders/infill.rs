@@ -352,6 +352,24 @@ pub fn synthesize_missing_buildings(
             }
         }
     }
+    // Block parking-lot & electrical-substation POINT nodes (+16m radius) so untagged lots/transformers never become houses!
+    let p_rad = (16.0 / scale).ceil() as i32;
+    let p_rad_f = 16.0 / scale;
+    for &(px, pz) in &osm.parking_nodes {
+        let x0 = (px.floor() as i32 - p_rad).max(0);
+        let x1 = (px.ceil() as i32 + p_rad).min(width as i32 - 1);
+        let z0 = (pz.floor() as i32 - p_rad).max(0);
+        let z1 = (pz.ceil() as i32 + p_rad).min(length as i32 - 1);
+        if x1 < x0 || z1 < z0 { continue; }
+        for z in (z0 as usize)..=(z1 as usize) {
+            for x in (x0 as usize)..=(x1 as usize) {
+                let d = ((x as f64 + 0.5 - px).powi(2) + (z as f64 + 0.5 - pz).powi(2)).sqrt();
+                if d <= p_rad_f {
+                    blocked[z * width + x] = true;
+                }
+            }
+        }
+    }
     // Block entire airport aerodromes, aprons, helipads, runways & taxiways (+ generous safety buffers)
     // so parked airplanes & concrete runways NEVER turn into fake buildings!
     for ap in &osm.aeroway_polys {
@@ -679,7 +697,13 @@ pub fn synthesize_missing_buildings(
             let min_ac = ar.min(ag).min(ab) as f64;
             let avg_sat = if max_ac > 1.0 { (max_ac - min_ac) / max_ac } else { 0.0 };
             // Reject glare-white uncolored tarmac/concrete/airplane silhouettes on large footprints
-            if (n as f64 * px_area_m2) >= 220.0 && avg_lum >= 184.0 && avg_sat < 0.08 {
+            // Reject glare-white uncolored tarmac/concrete/airplane silhouettes on large footprints,
+            // AND reject flat low-saturation gray parking lots (large square/rectangular asphalt pads)!
+            let area_est = n as f64 * px_area_m2;
+            if area_est >= 220.0 && avg_lum >= 184.0 && avg_sat < 0.08 {
+                continue;
+            }
+            if area_est >= 320.0 && aspect < 2.3 && avg_lum >= 122.0 && avg_lum <= 172.0 && avg_sat < 0.11 {
                 continue;
             }
             let roof_color = osm_roof_color_from_rgb(avg_rgb).to_string();

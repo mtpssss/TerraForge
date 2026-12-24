@@ -915,7 +915,8 @@ fn infer_levels_from_type_and_area(
 
     match key {
         "garage" | "garages" | "shed" | "kiosk" | "hut" | "cabin" | "carport" | "outbuilding"
-        | "greenhouse" | "roof" | "service" | "bunker" => 1.0,
+        | "greenhouse" | "roof" | "service" | "bunker" | "transformer" | "substation"
+        | "transformer_tower" | "utility" => 1.0,
         "house" | "detached" | "semidetached_house" | "bungalow" | "terrace" => {
             if area_m2 > 130.0 { 2.0 } else if area_m2 > 75.0 && jitter > 0.30 { 2.0 } else { 1.0 }
         }
@@ -1005,6 +1006,7 @@ fn infer_roof_shape(b: &OsmBuilding, area_m2: f64, default_style: &str, kit_defa
         "garage" | "garages" | "industrial" | "warehouse" | "hangar" => {
             if h < 75 { "gabled" } else { "flat" }.to_string()
         }
+        "transformer" | "substation" | "transformer_tower" | "utility" | "service" => "flat".to_string(),
         "barn" | "farm_auxiliary" | "cowshed" | "stable" | "sty" => "gabled".to_string(),
         "office" | "commercial" | "mall" | "supermarket" => kit_default.to_string(),
         "apartments" | "residential" | "dormitory" => {
@@ -1348,7 +1350,18 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         }
         let skip_auto_num = matches!(
             effective_btype,
-            "garage" | "garages" | "shed" | "silo" | "bunker" | "roof" | "carport"
+            "garage"
+                | "garages"
+                | "shed"
+                | "silo"
+                | "bunker"
+                | "roof"
+                | "carport"
+                | "transformer"
+                | "substation"
+                | "transformer_tower"
+                | "utility"
+                | "service"
         ) || b.is_part;
         if matched_num.is_none() && !skip_auto_num {
             let key = matched_street
@@ -1550,9 +1563,55 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         let resolved_roof = infer_roof_shape(b, area_m2, &cfg.palette.default_roof_style, kit.default_roof);
         let is_windowless = matches!(
             b.building_type.as_str(),
-            "garage" | "garages" | "shed" | "silo" | "bunker"
+            "garage"
+                | "garages"
+                | "shed"
+                | "silo"
+                | "bunker"
+                | "transformer"
+                | "substation"
+                | "transformer_tower"
+                | "utility"
+                | "service"
         );
-        let is_retail = is_poi_retail || matches!(b.building_type.as_str(), "retail" | "commercial" | "mall" | "supermarket");
+        let is_transformer_box = matches!(
+            b.building_type.as_str(),
+            "transformer" | "substation" | "transformer_tower" | "utility" | "service"
+        );
+        // NEVER convert a residential house/apartment/school/hospital into a full ground-floor supermarket
+        // just because a small shop/ATM/pharmacy POI pin sits inside its polygon!
+        let is_residential_or_civic = matches!(
+            b.building_type.as_str(),
+            "house"
+                | "detached"
+                | "semidetached_house"
+                | "bungalow"
+                | "apartments"
+                | "residential"
+                | "dormitory"
+                | "school"
+                | "kindergarten"
+                | "hospital"
+                | "clinic"
+                | "church"
+                | "cathedral"
+                | "chapel"
+                | "garage"
+                | "garages"
+                | "shed"
+                | "barn"
+                | "warehouse"
+                | "transformer"
+                | "substation"
+                | "transformer_tower"
+                | "utility"
+                | "service"
+        );
+        let is_retail = matches!(
+            b.building_type.as_str(),
+            "retail" | "commercial" | "mall" | "supermarket" | "shop" | "kiosk" | "store"
+        ) || (!is_residential_or_civic && is_poi_retail && area_m2 < 460.0);
+        let _ = is_transformer_box;
         let shop_cat = matched_cat.as_deref().unwrap_or(effective_btype);
         let is_cafe_like = matches!(shop_cat, "cafe" | "restaurant" | "fast_food" | "bakery" | "bar" | "pub" | "coffee");
         let is_pharmacy = shop_cat == "pharmacy";
@@ -2493,17 +2552,38 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 let dx = (x as f64 - cx_f).abs() / half_span_x;
                 let dz = (z as f64 - cz_f).abs() / half_span_z;
                 let raw_rh = ((b.roof_height_m.max(4.4) / scale).round() as i32).clamp(3, 14);
+                let max_prop_rh = ((fw.min(fl) as i32) / 2).clamp(2, 10);
                 let rh = if fw <= 7 || fl <= 7 || area_m2 < 72.0 {
                     raw_rh.min(3).max(2)
                 } else {
-                    raw_rh
+                    raw_rh.min(max_prop_rh)
+                };
+
+                // Helper: compute exact height offset at any column for gap-free pitched slope sealing
+                let roof_extra_at = |px: i32, pz: i32| -> i32 {
+                    let pdx = (px as f64 - cx_f).abs() / half_span_x;
+                    let pdz = (pz as f64 - cz_f).abs() / half_span_z;
+                    match resolved_roof.as_str() {
+                        "gabled" => {
+                            let along_x = half_span_x >= half_span_z;
+                            let d = if along_x { pdz } else { pdx };
+                            ((1.0 - d).max(0.0) * rh as f64).round() as i32
+                        }
+                        "hipped" | "pyramidal" => {
+                            let d = pdx.max(pdz);
+                            ((1.0 - d).max(0.0) * rh as f64).round() as i32
+                        }
+                        "dome" => {
+                            let r2 = pdx * pdx + pdz * pdz;
+                            ((1.0 - r2).max(0.0).sqrt() * rh as f64).round() as i32
+                        }
+                        _ => 0,
+                    }
                 };
 
                 match resolved_roof.as_str() {
-                    "gabled" => {
-                        let along_x = half_span_x >= half_span_z;
-                        let d = if along_x { dz } else { dx };
-                        let extra = ((1.0 - d) * rh as f64).round() as i32;
+                    "gabled" | "hipped" | "pyramidal" => {
+                        let extra = roof_extra_at(x, z);
                         let top_ry = (roof_y + extra).min(314);
                         if is_8_edge && top_ry > roof_y {
                             // Seal every exterior/diagonal/angled wall column solidly right up to the roof deck!
@@ -2512,43 +2592,23 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                             }
                             world.set_block_id(x, top_ry, z, if extra >= rh - 1 { roof_trim_id } else { roof_id });
                         } else {
-                            if top_ry > roof_y {
-                                for ry in roof_y..top_ry {
+                            // Compute steepest drop to cardinal neighbors so NO horizontal slit can ever appear on steep slopes!
+                            let min_nb_extra = [
+                                roof_extra_at(x + 1, z),
+                                roof_extra_at(x - 1, z),
+                                roof_extra_at(x, z + 1),
+                                roof_extra_at(x, z - 1),
+                            ]
+                            .into_iter()
+                            .min()
+                            .unwrap_or(extra);
+                            let fill_bottom = (roof_y + min_nb_extra).max(roof_y).min(top_ry);
+                            if fill_bottom > roof_y {
+                                for ry in roof_y..fill_bottom {
                                     world.set_block_id(x, ry, z, air_id);
                                 }
                             }
-                            world.set_block_id(x, top_ry, z, if extra >= rh - 1 { roof_trim_id } else { roof_id });
-                            if top_ry > roof_y {
-                                world.set_block_id(x, top_ry - 1, z, roof_id);
-                            }
-                        }
-                        // Crisp 1-block overhanging eaves along perimeter (placed safely into air!)
-                        if is_edge && extra <= 1 && !is_corner {
-                            set_if_air(world, x + nx, roof_y, z + nz, roof_trim_id);
-                        }
-                    }
-                    "hipped" | "pyramidal" => {
-                        let d = dx.max(dz);
-                        let extra = ((1.0 - d) * rh as f64).round() as i32;
-                        let top_ry = (roof_y + extra).min(314);
-                        if is_8_edge && top_ry > roof_y {
-                            // Seal every angled/hipped wall column solidly up to the roof line (zero gaps!)
-                            for ry in roof_y..top_ry {
-                                world.set_block_id(x, ry, z, wall_id);
-                            }
-                            world.set_block_id(
-                                x,
-                                top_ry,
-                                z,
-                                if extra >= rh - 1 { roof_trim_id } else { roof_id },
-                            );
-                        } else {
-                            if top_ry > roof_y + 1 {
-                                for ry in roof_y..(top_ry - 1) {
-                                    world.set_block_id(x, ry, z, air_id);
-                                }
-                            }
-                            for ry in (top_ry - 1).max(roof_y)..=top_ry {
+                            for ry in fill_bottom..=top_ry {
                                 world.set_block_id(
                                     x,
                                     ry,
@@ -2557,8 +2617,8 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                                 );
                             }
                         }
-                        // Crisp 1-block overhanging eaves along hipped roof perimeter!
-                        if is_edge && extra <= 1 {
+                        // Crisp 1-block overhanging eaves along perimeter (placed safely into air!)
+                        if is_edge && extra <= 1 && (resolved_roof != "gabled" || !is_corner) {
                             set_if_air(world, x + nx, roof_y, z + nz, roof_trim_id);
                         }
                     }

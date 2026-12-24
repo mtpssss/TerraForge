@@ -1,6 +1,6 @@
 {
   "name": "terraforge-obsidian",
-  "version": "1.7.2",
+  "version": "1.7.3",
   "description": "Ultra-detailed real-world map to Minecraft Java Edition generator built with Electron, Rust, and Obsidian Glass UI",
   "author": "mtpssss <artempelevinn8@gmail.com>",
   "license": "MIT",

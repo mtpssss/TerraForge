@@ -122,6 +122,7 @@ pub struct OsmData {
     pub border_posts: Vec<(f64, f64)>,
     pub aeroway_polys: Vec<Vec<(f64, f64)>>,
     pub aeroway_lines: Vec<(Vec<(f64, f64)>, f64)>, // (points, width_m)
+    pub parking_nodes: Vec<(f64, f64)>,
     pub entrances: Vec<OsmEntrance>,
     pub nodes: Vec<OsmNodeFeature>,
     pub pois: Vec<OsmPoi>,
@@ -227,6 +228,8 @@ fn build_full_query(s: f64, w: f64, n: f64, e: f64) -> String {
           way[\"barrier\"~\"fence|wall|hedge|retaining_wall|city_wall|border_control\"]({s},{w},{n},{e});\
           way[\"boundary\"=\"administrative\"][\"admin_level\"=\"2\"]({s},{w},{n},{e});\
           node[\"entrance\"]({s},{w},{n},{e});\
+          node[\"amenity\"=\"parking\"]({s},{w},{n},{e});\
+          node[\"power\"~\"substation|transformer\"]({s},{w},{n},{e});\
           node[\"natural\"=\"tree\"]({s},{w},{n},{e});\
           node[\"highway\"~\"street_lamp|traffic_signals\"]({s},{w},{n},{e});\
           node[\"amenity\"~\"bench|fountain|waste_basket\"]({s},{w},{n},{e});\
@@ -257,6 +260,7 @@ fn build_core_query(s: f64, w: f64, n: f64, e: f64) -> String {
           way[\"natural\"=\"water\"]({s},{w},{n},{e});\
           way[\"waterway\"]({s},{w},{n},{e});\
           node[\"entrance\"]({s},{w},{n},{e});\
+          node[\"amenity\"=\"parking\"]({s},{w},{n},{e});\
           node[\"shop\"]({s},{w},{n},{e});\
           node[\"addr:housenumber\"]({s},{w},{n},{e});\
         );\
@@ -547,6 +551,9 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
             } else {
                 None
             };
+            if get("amenity") == Some("parking") || matches!(get("power"), Some("substation" | "transformer")) {
+                data.parking_nodes.push((x, z));
+            }
             if let Some(ent_kind) = get("entrance") {
                 if !matches!(ent_kind, "garage" | "emergency" | "exit" | "shop") {
                     data.entrances.push(OsmEntrance {
@@ -649,6 +656,13 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
                     .and_then(parse_height_meters)
                     .unwrap_or(0.0);
                 let explicit_roof = get("roof:shape");
+                let is_power_box = matches!(get("power"), Some("substation" | "transformer"))
+                    || matches!(get("utility"), Some("power" | "gas" | "heating" | "water"));
+                let eff_btype = if is_power_box {
+                    "transformer"
+                } else {
+                    btype
+                };
                 data.buildings.push(OsmBuilding {
                     id: wid,
                     polygon: pts,
@@ -667,7 +681,7 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
                     roof_color: get("roof:colour").map(|s| s.to_string()),
                     roof_material: get("roof:material").map(|s| s.to_string()),
                     roof_height_m,
-                    building_type: btype.to_string(),
+                    building_type: eff_btype.to_string(),
                     building_use: get("building:use")
                         .or_else(|| get("amenity"))
                         .or_else(|| get("shop"))
