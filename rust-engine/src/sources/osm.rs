@@ -99,6 +99,16 @@ pub struct OsmPoi {
     pub addr_street: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct OsmEntrance {
+    pub x: f64,
+    pub z: f64,
+    #[allow(dead_code)]
+    pub ref_num: Option<String>,
+    #[allow(dead_code)]
+    pub kind: String,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct OsmData {
     pub buildings: Vec<OsmBuilding>,
@@ -112,6 +122,7 @@ pub struct OsmData {
     pub border_posts: Vec<(f64, f64)>,
     pub aeroway_polys: Vec<Vec<(f64, f64)>>,
     pub aeroway_lines: Vec<(Vec<(f64, f64)>, f64)>, // (points, width_m)
+    pub entrances: Vec<OsmEntrance>,
     pub nodes: Vec<OsmNodeFeature>,
     pub pois: Vec<OsmPoi>,
 }
@@ -212,9 +223,10 @@ fn build_full_query(s: f64, w: f64, n: f64, e: f64) -> String {
           way[\"landuse\"]({s},{w},{n},{e});\
           way[\"leisure\"]({s},{w},{n},{e});\
           way[\"natural\"~\"wood|scrub|grassland|sand|beach|bare_rock|wetland|tree_row\"]({s},{w},{n},{e});\
-          way[\"amenity\"~\"parking|fountain|marketplace\"]({s},{w},{n},{e});\
+          way[\"amenity\"~\"parking|parking_space|bus_station|fuel|car_wash|fountain|marketplace\"]({s},{w},{n},{e});\
           way[\"barrier\"~\"fence|wall|hedge|retaining_wall|city_wall|border_control\"]({s},{w},{n},{e});\
           way[\"boundary\"=\"administrative\"][\"admin_level\"=\"2\"]({s},{w},{n},{e});\
+          node[\"entrance\"]({s},{w},{n},{e});\
           node[\"natural\"=\"tree\"]({s},{w},{n},{e});\
           node[\"highway\"~\"street_lamp|traffic_signals\"]({s},{w},{n},{e});\
           node[\"amenity\"~\"bench|fountain|waste_basket\"]({s},{w},{n},{e});\
@@ -241,8 +253,10 @@ fn build_core_query(s: f64, w: f64, n: f64, e: f64) -> String {
           way[\"highway\"]({s},{w},{n},{e});\
           way[\"railway\"]({s},{w},{n},{e});\
           way[\"aeroway\"~\"runway|taxiway|apron|helipad|aerodrome\"]({s},{w},{n},{e});\
+          way[\"amenity\"~\"parking|parking_space|bus_station|fuel\"]({s},{w},{n},{e});\
           way[\"natural\"=\"water\"]({s},{w},{n},{e});\
           way[\"waterway\"]({s},{w},{n},{e});\
+          node[\"entrance\"]({s},{w},{n},{e});\
           node[\"shop\"]({s},{w},{n},{e});\
           node[\"addr:housenumber\"]({s},{w},{n},{e});\
         );\
@@ -533,6 +547,16 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
             } else {
                 None
             };
+            if let Some(ent_kind) = get("entrance") {
+                if !matches!(ent_kind, "garage" | "emergency" | "exit" | "shop") {
+                    data.entrances.push(OsmEntrance {
+                        x,
+                        z,
+                        ref_num: get("ref").or_else(|| get("addr:unit")).map(|s| s.to_string()),
+                        kind: ent_kind.to_string(),
+                    });
+                }
+            }
             if let Some(k) = kind {
                 data.nodes.push(OsmNodeFeature {
                     x,

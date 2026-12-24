@@ -917,7 +917,7 @@ fn infer_levels_from_type_and_area(
         "garage" | "garages" | "shed" | "kiosk" | "hut" | "cabin" | "carport" | "outbuilding"
         | "greenhouse" | "roof" | "service" | "bunker" => 1.0,
         "house" | "detached" | "semidetached_house" | "bungalow" | "terrace" => {
-            if area_m2 > 150.0 { 2.0 } else if area_m2 > 85.0 && jitter > 0.35 { 2.0 } else { 1.0 }
+            if area_m2 > 130.0 { 2.0 } else if area_m2 > 75.0 && jitter > 0.30 { 2.0 } else { 1.0 }
         }
         "villa" => 2.0 + if jitter > 0.55 { 1.0 } else { 0.0 },
         "retail" | "supermarket" | "convenience" | "grocery" | "bakery" | "pharmacy" | "butcher" => {
@@ -945,14 +945,14 @@ fn infer_levels_from_type_and_area(
             if area_m2 > 800.0 { 3.0 + (jitter * 3.0).floor() } else { 2.0 + (jitter * 2.0).floor() }
         }
         "apartments" | "residential" | "dormitory" => {
-            if area_m2 > 1100.0 {
-                if jitter > 0.55 { 9.0 } else { 12.0 }
-            } else if area_m2 > 550.0 || (aspect >= 2.2 && area_m2 >= 320.0) {
-                if jitter < 0.55 { 5.0 } else if jitter < 0.85 { 9.0 } else { 4.0 }
-            } else if area_m2 > 220.0 {
-                2.0 + (jitter * 4.0).floor()
+            if area_m2 > 950.0 {
+                if jitter > 0.5 { 12.0 } else { 9.0 }
+            } else if area_m2 > 420.0 || (aspect >= 2.0 && area_m2 >= 260.0) {
+                if jitter < 0.48 { 5.0 } else if jitter < 0.85 { 9.0 } else { 7.0 }
+            } else if area_m2 > 200.0 {
+                3.0 + (jitter * 3.0).floor()
             } else {
-                2.0 + if jitter > 0.55 { 1.0 } else { 0.0 }
+                2.0 + if jitter > 0.45 { 1.0 } else { 0.0 }
             }
         }
         "church" | "cathedral" => 2.8,
@@ -969,17 +969,17 @@ fn infer_levels_from_type_and_area(
             } else if area_m2 < 240.0 {
                 1.0 + (jitter * 2.4).floor() // 1..=3 floors
             } else if area_m2 < 520.0 {
-                if aspect >= 2.1 {
-                    if jitter < 0.5 { 5.0 } else if jitter < 0.82 { 4.0 } else { 3.0 }
+                if aspect >= 2.0 {
+                    if jitter < 0.45 { 5.0 } else if jitter < 0.80 { 7.0 } else { 4.0 }
                 } else {
-                    2.0 + (jitter * 3.0).floor() // 2..=4 floors
+                    2.0 + (jitter * 3.5).floor() // 2..=5 floors
                 }
             } else {
-                let d = (default_levels as f64).max(3.0);
-                if aspect >= 2.2 {
-                    if jitter < 0.5 { 5.0 } else if jitter < 0.85 { 9.0 } else { d }
+                let d = (default_levels as f64).max(4.0);
+                if aspect >= 2.0 {
+                    if jitter < 0.45 { 5.0 } else if jitter < 0.82 { 9.0 } else { d }
                 } else {
-                    d + (jitter * 3.5).floor()
+                    d + (jitter * 4.0).floor()
                 }
             }
         }
@@ -1527,7 +1527,14 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             raw_level_h
         };
         let min_wall_for_room = if cfg.buildings.interiors { 4.0 } else { 3.0 };
-        let wall_h = ((height_m * cfg.buildings.height_multiplier) / scale)
+        // Gently preserve realistic vertical story height on 1:2..1:6 maps so 5-9 floor buildings
+        // don't get crushed down to 2 floors!
+        let bldg_vert_div = if scale > 1.25 {
+            scale.powf(0.68)
+        } else {
+            scale
+        };
+        let wall_h = ((height_m * cfg.buildings.height_multiplier) / bldg_vert_div)
             .round()
             .clamp(min_wall_for_room, 180.0) as i32;
 
@@ -1659,7 +1666,21 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 || nm.ends_with("_leaves")
         };
 
+        // Collect real OSM entrance / подъезд nodes belonging to this building!
+        let ent_pad = (5.0 / scale).max(2.5);
+        let real_entrances: Vec<&crate::sources::osm::OsmEntrance> = osm
+            .entrances
+            .iter()
+            .filter(|e| {
+                e.x >= min_x - ent_pad
+                    && e.x <= max_x + ent_pad
+                    && e.z >= min_z - ent_pad
+                    && e.z <= max_z + ent_pad
+            })
+            .collect();
+
         let mut door_pos: Option<(i32, i32)> = None;
+        let mut extra_door_positions: Vec<(i32, i32)> = Vec::new();
         if cfg.buildings.doors && footprint.len() >= 5 {
             let mut best_tier1 = f64::MAX;
             let mut tier1_pos: Option<(i32, i32)> = None;
@@ -1705,7 +1726,14 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 let out_clear = is_passable_flora(world, ox, start_y + 1, oz)
                     && is_passable_flora(world, ox, start_y + 2, oz);
 
-                let dist_score = if !road_pts.is_empty() {
+                let dist_score = if !real_entrances.is_empty() {
+                    // Strongly snap the main entrance door & подъезд to the REAL OSM entrance node!
+                    let min_ent_d = real_entrances
+                        .iter()
+                        .map(|e| ((e.x - x as f64 - 0.5).powi(2) + (e.z - z as f64 - 0.5).powi(2)).sqrt())
+                        .fold(f64::MAX, f64::min);
+                    min_ent_d * 2.5 - 5000.0
+                } else if !road_pts.is_empty() {
                     let mut min_d2 = f64::MAX;
                     for &(rx, rz) in &road_pts {
                         let d2 = (rx - ox as f64).powi(2) + (rz - oz as f64).powi(2);
@@ -1788,6 +1816,38 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             }
 
             door_pos = tier1_pos.or(tier2_pos).or(tier3_pos);
+
+            // For multi-подъезд buildings with multiple real OSM entrance nodes, place ALL real doors!
+            if real_entrances.len() >= 2 {
+                for ent in real_entrances.iter().take(6) {
+                    let mut best_ex: Option<(i32, i32)> = None;
+                    let mut best_ed = 6.0f64;
+                    for &(x, z) in &footprint {
+                        let ow = !is_in(x - 1, z);
+                        let oe = !is_in(x + 1, z);
+                        let on = !is_in(x, z - 1);
+                        let os = !is_in(x, z + 1);
+                        if (ow as u8 + oe as u8 + on as u8 + os as u8) != 1 {
+                            continue;
+                        }
+                        if Some((x, z)) == door_pos
+                            || extra_door_positions
+                                .iter()
+                                .any(|&(px, pz)| (px - x).abs() + (pz - z).abs() < 3)
+                        {
+                            continue;
+                        }
+                        let d = ((ent.x - x as f64 - 0.5).powi(2) + (ent.z - z as f64 - 0.5).powi(2)).sqrt();
+                        if d < best_ed {
+                            best_ed = d;
+                            best_ex = Some((x, z));
+                        }
+                    }
+                    if let Some(pos) = best_ex {
+                        extra_door_positions.push(pos);
+                    }
+                }
+            }
         }
 
         // Grand double-wide entrance on large buildings (area >= 260 m²)
@@ -1923,10 +1983,11 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 (-1, 0, "west")
             };
 
-            // 1. Solid foundation down to terrain on slopes
-            if cfg.buildings.foundations && low_y < base_y {
+            // 1. Solid foundation ALWAYS down to terrain (eliminates dark black air shadows under walls!)
+            if cfg.buildings.foundations {
                 let sy = world.get_surface_y(x, z);
-                for y in sy..start_y {
+                let fill_from = sy.min(base_y);
+                for y in fill_from..start_y {
                     world.set_block_id(x, y, z, plinth_id);
                 }
             }
@@ -1942,7 +2003,9 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 // Intermediate bay divider pilaster ONLY on larger facades (never zebra-stripe tiny wooden cottages!)
                 let is_bay_rib = modular && !is_small_house && !is_corner && !is_windowless && (coord_along.rem_euclid(win_step * 2) == 0);
                 let is_win_col = !is_corner && !is_bay_rib && (coord_along.rem_euclid(win_step) == 1);
-                let is_door_col = door_pos == Some((x, z)) || second_door_pos == Some((x, z));
+                let is_door_col = door_pos == Some((x, z))
+                    || second_door_pos == Some((x, z))
+                    || extra_door_positions.contains(&(x, z));
                 let door_hinge = if second_door_pos == Some((x, z)) { "right" } else { "left" };
 
                 for y in start_y..=top_y {
@@ -2337,7 +2400,8 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         && in_floor_y == level_h - 1
                         && ((is_podjezd_zone && pod_lat_cur == 0 && (pod_depth_cur == 1 || pod_depth_cur == 3))
                             || (is_retail && floor_idx == 0 && rx % 3 == 1 && rz % 3 == 1)
-                            || (!is_podjezd_zone && rlx == 3 && rlz == 3))
+                            || (!is_podjezd_zone && (rlx == 3 && rlz == 3))
+                            || (fw <= 8 && fl <= 8 && rx == (fw as i32) / 2 && rz == (fl as i32) / 2))
                     {
                         world.set_block_id(
                             x,

@@ -307,23 +307,46 @@ pub fn synthesize_missing_buildings(
         }
     }
 
-    // Block forbidden landuses, airports/aerodromes, military airbases, railways & water polygons
+    // Block forbidden landuses, parking lots (+4m buffer!), airports/aerodromes, military airbases, railways & water polygons
     for lu in &osm.landuses {
         if !matches!(
             lu.kind.as_str(),
-            "farmland" | "forest" | "wood" | "cemetery" | "park" | "wetland" | "meadow" | "pitch" | "water" | "parking" | "military" | "railway"
+            "farmland"
+                | "forest"
+                | "wood"
+                | "cemetery"
+                | "park"
+                | "wetland"
+                | "meadow"
+                | "pitch"
+                | "water"
+                | "parking"
+                | "parking_space"
+                | "bus_station"
+                | "fuel"
+                | "car_wash"
+                | "marketplace"
+                | "plaza"
+                | "pedestrian"
+                | "military"
+                | "railway"
         ) {
             continue;
         }
+        let is_lot = matches!(
+            lu.kind.as_str(),
+            "parking" | "parking_space" | "bus_station" | "fuel" | "car_wash" | "marketplace" | "plaza"
+        );
+        let pad = if is_lot { (4.0 / scale).ceil() as i32 } else { 0 };
         let (min_x, min_z, max_x, max_z) = polygon_bbox(&lu.polygon);
-        let x0 = (min_x.floor() as i32).max(0);
-        let z0 = (min_z.floor() as i32).max(0);
-        let x1 = (max_x.ceil() as i32).min(width as i32 - 1);
-        let z1 = (max_z.ceil() as i32).min(length as i32 - 1);
+        let x0 = (min_x.floor() as i32 - pad).max(0);
+        let z0 = (min_z.floor() as i32 - pad).max(0);
+        let x1 = (max_x.ceil() as i32 + pad).min(width as i32 - 1);
+        let z1 = (max_z.ceil() as i32 + pad).min(length as i32 - 1);
         if x1 < x0 || z1 < z0 { continue; }
         for z in (z0 as usize)..=(z1 as usize) {
             for x in (x0 as usize)..=(x1 as usize) {
-                if point_in_polygon(x as f64 + 0.5, z as f64 + 0.5, &lu.polygon) {
+                if is_lot || point_in_polygon(x as f64 + 0.5, z as f64 + 0.5, &lu.polygon) {
                     blocked[z * width + x] = true;
                 }
             }
