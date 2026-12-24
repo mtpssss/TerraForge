@@ -1628,19 +1628,51 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 && is_in(px - tx, pz - tz)
         };
 
-        // Smart street-facing entrance door placement!
-        // Never places a door on a corner or right next to a corner!
+        // Multi-tier street-facing entrance door placement!
+        // Tier 1: strict clean straight wall flanked by straight walls (best visual quality).
+        // Tier 2: relaxed fallback for rotated/angled/L-shaped/small houses (never leaves buildings doorless!).
+        // Tier 3: last-resort exterior edge facing nearest road with clear interior neighbor.
+        let is_passable_flora = |w: &VoxelWorld, px: i32, py: i32, pz: i32| -> bool {
+            if !w.in_bounds(px, py, pz) {
+                return false;
+            }
+            let id = w.get_block_id(px, py, pz);
+            if id == 0 {
+                return true;
+            }
+            let raw = w.block_name(id);
+            let nm = raw.split('[').next().unwrap_or(raw);
+            nm == "minecraft:short_grass"
+                || nm == "minecraft:grass"
+                || nm == "minecraft:tall_grass"
+                || nm == "minecraft:fern"
+                || nm == "minecraft:large_fern"
+                || nm == "minecraft:poppy"
+                || nm == "minecraft:dandelion"
+                || nm == "minecraft:cornflower"
+                || nm == "minecraft:oxeye_daisy"
+                || nm == "minecraft:azure_bluet"
+                || nm == "minecraft:allium"
+                || nm == "minecraft:snow"
+                || nm.ends_with("_leaves")
+        };
+
         let mut door_pos: Option<(i32, i32)> = None;
-        if cfg.buildings.doors && footprint.len() >= 12 {
-            let mut best_score = f64::MAX;
+        if cfg.buildings.doors && footprint.len() >= 5 {
+            let mut best_tier1 = f64::MAX;
+            let mut tier1_pos: Option<(i32, i32)> = None;
+            let mut best_tier2 = f64::MAX;
+            let mut tier2_pos: Option<(i32, i32)> = None;
+            let mut best_tier3 = f64::MAX;
+            let mut tier3_pos: Option<(i32, i32)> = None;
+
             for &(x, z) in &footprint {
                 let ow = !is_in(x - 1, z);
                 let oe = !is_in(x + 1, z);
                 let on = !is_in(x, z - 1);
                 let os = !is_in(x, z + 1);
                 let edge_cnt = ow as u8 + oe as u8 + on as u8 + os as u8;
-                // Must be a clean straight wall (not a corner, not an interior cell)
-                if edge_cnt != 1 {
+                if edge_cnt == 0 {
                     continue;
                 }
                 let (dnx, dnz) = if os {
@@ -1652,23 +1684,6 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 } else {
                     (-1, 0)
                 };
-                // Must be strictly framed by wall cells on BOTH left & right (never on or touching a corner!)
-                let tx = -dnz;
-                let tz = dnx;
-                if !is_in(x + tx, z + tz) || !is_in(x - tx, z - tz) {
-                    continue;
-                }
-                let left_straight = is_straight_wall(x + tx, z + tz, dnx, dnz);
-                let right_straight = is_straight_wall(x - tx, z - tz, dnx, dnz);
-                if (!left_straight || !right_straight) && footprint.len() >= 24 {
-                    continue;
-                }
-                let flank_penalty = match (left_straight, right_straight) {
-                    (true, true) => 0.0,
-                    (true, false) | (false, true) => 120.0,
-                    (false, false) => 300.0,
-                };
-                // Must have walkable open air outside (not blocked by a neighbor building or water)
                 let ox = x + dnx;
                 let oz = z + dnz;
                 if !world.in_bounds_xz(ox, oz) {
@@ -1679,30 +1694,15 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 if out_ground.contains("water") {
                     continue;
                 }
-                // Must lead INTO a real interior cell (never into a thin wall stub or back outside)
                 let ix = x - dnx;
                 let iz = z - dnz;
-                if !is_in(ix, iz) || (!is_interior_col(ix, iz) && footprint.len() >= 20) {
+                if !is_in(ix, iz) {
                     continue;
                 }
-                if world.get_block_id(ox, start_y + 1, oz) != 0
-                    || world.get_block_id(ox, start_y + 2, oz) != 0
-                {
-                    continue;
-                }
-                // Extra safety: avoid placing doors facing directly into an adjacent wall 1 block away
-                let o2x = ox + dnx;
-                let o2z = oz + dnz;
-                let tight_wall_penalty = if world.in_bounds_xz(o2x, o2z)
-                    && (world.get_block_id(o2x, start_y + 1, o2z) != 0
-                        || world.get_block_id(o2x, start_y + 2, o2z) != 0)
-                {
-                    40.0
-                } else {
-                    0.0
-                };
 
-                // Distance to nearest road point (or fallback to center-south edge if no roads)
+                let out_clear = is_passable_flora(world, ox, start_y + 1, oz)
+                    && is_passable_flora(world, ox, start_y + 2, oz);
+
                 let dist_score = if !road_pts.is_empty() {
                     let mut min_d2 = f64::MAX;
                     for &(rx, rz) in &road_pts {
@@ -1716,7 +1716,6 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     (((x - cx) as f64).powi(2) + ((z - z1) as f64).powi(2)).sqrt()
                 };
 
-                // Strongly prefer a wall cell with enough straight interior depth behind it for a real подъезд!
                 let mut interior_depth = 0i32;
                 for kd in 1..=7 {
                     if is_in(x - dnx * kd, z - dnz * kd) {
@@ -1730,15 +1729,63 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 } else {
                     0.0
                 };
-
-                // Mild preference for closer elevation match so you don't step off a cliff
                 let height_diff = (out_sy - base_y).abs() as f64 * 4.5;
-                let total_score = dist_score + height_diff + flank_penalty + tight_wall_penalty + depth_bonus;
-                if total_score < best_score {
-                    best_score = total_score;
-                    door_pos = Some((x, z));
+                let o2x = ox + dnx;
+                let o2z = oz + dnz;
+                let tight_wall_penalty = if world.in_bounds_xz(o2x, o2z)
+                    && !is_passable_flora(world, o2x, start_y + 1, o2z)
+                {
+                    40.0
+                } else {
+                    0.0
+                };
+                let base_score = dist_score + height_diff + tight_wall_penalty + depth_bonus;
+
+                // Tier 3: any exterior wall cell with interior behind & non-water outside (last resort for tiny/diagonal houses)
+                if out_clear && base_score < best_tier3 {
+                    best_tier3 = base_score;
+                    tier3_pos = Some((x, z));
+                }
+
+                if edge_cnt != 1 || !out_clear {
+                    continue;
+                }
+                let tx = -dnz;
+                let tz = dnx;
+                let has_both_flanks = is_in(x + tx, z + tz) && is_in(x - tx, z - tz);
+                let left_straight = has_both_flanks && is_straight_wall(x + tx, z + tz, dnx, dnz);
+                let right_straight = has_both_flanks && is_straight_wall(x - tx, z - tz, dnx, dnz);
+
+                // Tier 2: clean straight edge cell (even on rotated/small buildings with stepped flanks!)
+                let t2_penalty = match (left_straight, right_straight) {
+                    (true, true) => 0.0,
+                    (true, false) | (false, true) => 60.0,
+                    (false, false) => 120.0,
+                };
+                if base_score + t2_penalty < best_tier2 {
+                    best_tier2 = base_score + t2_penalty;
+                    tier2_pos = Some((x, z));
+                }
+
+                // Tier 1: ideal strict door on long straight wall flanked on both sides
+                if footprint.len() >= 12
+                    && has_both_flanks
+                    && (left_straight && right_straight || footprint.len() < 24)
+                    && (is_interior_col(ix, iz) || footprint.len() < 20)
+                {
+                    let flank_penalty = match (left_straight, right_straight) {
+                        (true, true) => 0.0,
+                        (true, false) | (false, true) => 120.0,
+                        (false, false) => 300.0,
+                    };
+                    if base_score + flank_penalty < best_tier1 {
+                        best_tier1 = base_score + flank_penalty;
+                        tier1_pos = Some((x, z));
+                    }
                 }
             }
+
+            door_pos = tier1_pos.or(tier2_pos).or(tier3_pos);
         }
 
         // Grand double-wide entrance on large buildings (area >= 260 m²)
@@ -2359,8 +2406,13 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 }
             }
 
-            // 9. Detailed Modular Roof Assembly
+            // 9. Detailed Modular Roof Assembly (watertight wall-to-roof seal on ALL shapes & angles!)
             let roof_y = top_y + 1;
+            let is_8_edge = is_edge
+                || !is_in(x - 1, z - 1)
+                || !is_in(x + 1, z - 1)
+                || !is_in(x - 1, z + 1)
+                || !is_in(x + 1, z + 1);
             if cfg.buildings.roof_shapes && footprint.len() >= 6 {
                 let dx = (x as f64 - cx_f).abs() / half_span_x;
                 let dz = (z as f64 - cz_f).abs() / half_span_z;
@@ -2371,14 +2423,14 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     "gabled" => {
                         let along_x = half_span_x >= half_span_z;
                         let d = if along_x { dz } else { dx };
-                        let is_gable_end = if along_x { out_w || out_e } else { out_n || out_s };
                         let extra = ((1.0 - d) * rh as f64).round() as i32;
                         let top_ry = (roof_y + extra).min(314);
-                        if is_gable_end && top_ry > roof_y {
+                        if is_8_edge && top_ry > roof_y {
+                            // Seal every exterior/diagonal/angled wall column solidly right up to the roof deck!
                             for ry in roof_y..top_ry {
                                 world.set_block_id(x, ry, z, wall_id);
                             }
-                            world.set_block_id(x, top_ry, z, roof_trim_id);
+                            world.set_block_id(x, top_ry, z, if extra >= rh - 1 { roof_trim_id } else { roof_id });
                         } else {
                             if top_ry > roof_y {
                                 for ry in roof_y..top_ry {
@@ -2399,18 +2451,31 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         let d = dx.max(dz);
                         let extra = ((1.0 - d) * rh as f64).round() as i32;
                         let top_ry = (roof_y + extra).min(314);
-                        if top_ry > roof_y + 1 {
-                            for ry in roof_y..(top_ry - 1) {
-                                world.set_block_id(x, ry, z, air_id);
+                        if is_8_edge && top_ry > roof_y {
+                            // Seal every angled/hipped wall column solidly up to the roof line (zero gaps!)
+                            for ry in roof_y..top_ry {
+                                world.set_block_id(x, ry, z, wall_id);
                             }
-                        }
-                        for ry in (top_ry - 1).max(roof_y)..=top_ry {
                             world.set_block_id(
                                 x,
-                                ry,
+                                top_ry,
                                 z,
-                                if ry == top_ry && extra >= rh - 1 { roof_trim_id } else { roof_id },
+                                if extra >= rh - 1 { roof_trim_id } else { roof_id },
                             );
+                        } else {
+                            if top_ry > roof_y + 1 {
+                                for ry in roof_y..(top_ry - 1) {
+                                    world.set_block_id(x, ry, z, air_id);
+                                }
+                            }
+                            for ry in (top_ry - 1).max(roof_y)..=top_ry {
+                                world.set_block_id(
+                                    x,
+                                    ry,
+                                    z,
+                                    if ry == top_ry && extra >= rh - 1 { roof_trim_id } else { roof_id },
+                                );
+                            }
                         }
                         // Crisp 1-block overhanging eaves along hipped roof perimeter!
                         if is_edge && extra <= 1 {
@@ -2421,13 +2486,21 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         let r2 = dx * dx + dz * dz;
                         let extra = ((1.0 - r2).max(0.0).sqrt() * rh as f64).round() as i32;
                         let top_ry = (roof_y + extra).min(314);
-                        if top_ry > roof_y + 1 {
-                            for ry in roof_y..(top_ry - 1) {
-                                world.set_block_id(x, ry, z, air_id);
+                        if is_8_edge && top_ry > roof_y {
+                            // Seal dome skirt solidly down to top of walls!
+                            for ry in roof_y..top_ry {
+                                world.set_block_id(x, ry, z, wall_id);
                             }
-                        }
-                        for ry in (top_ry - 1).max(roof_y)..=top_ry {
-                            world.set_block_id(x, ry, z, roof_id);
+                            world.set_block_id(x, top_ry, z, roof_id);
+                        } else {
+                            if top_ry > roof_y + 1 {
+                                for ry in roof_y..(top_ry - 1) {
+                                    world.set_block_id(x, ry, z, air_id);
+                                }
+                            }
+                            for ry in (top_ry - 1).max(roof_y)..=top_ry {
+                                world.set_block_id(x, ry, z, roof_id);
+                            }
                         }
                     }
                     _ => {
@@ -2906,11 +2979,20 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             || nm.ends_with("_sign")
             || nm.ends_with("_stairs")
             || nm.ends_with("_slab")
+            || nm.ends_with("_leaves")
             || nm == "minecraft:lantern"
             || nm == "minecraft:poppy"
             || nm == "minecraft:dandelion"
+            || nm == "minecraft:cornflower"
+            || nm == "minecraft:oxeye_daisy"
+            || nm == "minecraft:azure_bluet"
+            || nm == "minecraft:allium"
             || nm == "minecraft:short_grass"
+            || nm == "minecraft:grass"
+            || nm == "minecraft:tall_grass"
             || nm == "minecraft:fern"
+            || nm == "minecraft:large_fern"
+            || nm == "minecraft:snow"
     };
     for (x, y, z, dx, dz, fallback_wall_id) in placed_doors {
         if !world.in_bounds(x, y, z) {
@@ -2926,12 +3008,8 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             && is_door_clearance_ok(world, x + dx, y + 1, z + dz);
         let back_ok = is_door_clearance_ok(world, x - dx, y, z - dz)
             && is_door_clearance_ok(world, x - dx, y + 1, z - dz);
-        // Also ensure both left & right jambs are solid wall/door (never a floating corner door!)
-        let tx = -dz;
-        let tz = dx;
-        let left_jamb_ok = world.in_bounds(x + tx, y, z + tz) && world.get_block_id(x + tx, y, z + tz) != 0;
-        let right_jamb_ok = world.in_bounds(x - tx, y, z - tz) && world.get_block_id(x - tx, y, z - tz) != 0;
-        if !(front_ok && back_ok && left_jamb_ok && right_jamb_ok) {
+        // Only remove doors actually blocked by a solid wall front/back (keeps doors on angled/rotated houses!)
+        if !(front_ok && back_ok) {
             world.set_block_id(x, y, z, fallback_wall_id);
             if world.in_bounds(x, y + 1, z) {
                 let up = world.block_name(world.get_block_id(x, y + 1, z));
