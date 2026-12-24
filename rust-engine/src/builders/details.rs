@@ -1,4 +1,4 @@
-use crate::builders::point_in_polygon;
+use crate::builders::{hash2d, point_in_polygon, polygon_bbox};
 use crate::config::GenerationConfig;
 use crate::sources::osm::{OsmBarrier, OsmData};
 use crate::world::VoxelWorld;
@@ -164,6 +164,8 @@ pub fn build_details(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConf
 
     let scale = cfg.scale_meters_per_block.max(0.25);
     let wall_cap_id = world.intern_block("minecraft:stone_brick_slab[type=bottom]");
+    let oak_post_id = world.intern_block("minecraft:oak_log");
+    let wall_post_id = world.intern_block("minecraft:stone_bricks");
 
     // Track (x, y, z, base_name, kind_code: 0=fence, 1=wall, 2=iron_bars)
     let mut placed_barriers: HashSet<(i32, i32, i32, &'static str, u8)> = HashSet::new();
@@ -182,19 +184,28 @@ pub fn build_details(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConf
         let bid = world.intern_block(mat);
         let is_hedge = kind_code == 3;
         let is_masonry_wall = kind_code == 1;
+        let is_wood_fence = kind_code == 0;
 
         let mut prev_pos: Option<(i32, i32, i32)> = None;
+        let mut run_idx = 0usize;
         rasterize_polyline_4(&bar.points, |x, z| {
             if !world.in_bounds_xz(x, z) {
                 return;
             }
             let sy = world.get_surface_y(x, z);
             let y_base = sy + 1;
+            let is_post = !is_hedge && h_blocks >= 2 && run_idx % 6 == 0;
             for dy in 0..h_blocks {
                 let yy = y_base + dy;
-                world.set_block_id(x, yy, z, bid);
-                if !is_hedge {
-                    placed_barriers.insert((x, yy, z, mat, kind_code));
+                if is_post && is_masonry_wall {
+                    world.set_block_id(x, yy, z, wall_post_id);
+                } else if is_post && is_wood_fence {
+                    world.set_block_id(x, yy, z, oak_post_id);
+                } else {
+                    world.set_block_id(x, yy, z, bid);
+                    if !is_hedge {
+                        placed_barriers.insert((x, yy, z, mat, kind_code));
+                    }
                 }
             }
             // Add crisp slab coping cap on top of tall masonry walls (2+ blocks)
@@ -215,6 +226,7 @@ pub fn build_details(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConf
                 }
             }
             prev_pos = Some((x, y_base, z));
+            run_idx += 1;
         });
     }
 
@@ -290,6 +302,166 @@ pub fn build_details(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConf
         }
         None
     };
+
+    // Populate parks, gardens, plazas, playgrounds & cemeteries so they never feel empty!
+    let path_stone = world.intern_block("minecraft:smooth_stone");
+    let path_gravel = world.intern_block("minecraft:gravel");
+    let flower_bed_moss = world.intern_block("minecraft:moss_block");
+    let flowers = [
+        world.intern_block("minecraft:poppy"),
+        world.intern_block("minecraft:dandelion"),
+        world.intern_block("minecraft:cornflower"),
+        world.intern_block("minecraft:oxeye_daisy"),
+    ];
+    let bench_e = world.intern_block("minecraft:oak_stairs[facing=east,half=bottom]");
+    let trash_id = world.intern_block("minecraft:cauldron");
+    let headstone_id = world.intern_block("minecraft:stone_brick_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=none]");
+    let slide_wood = world.intern_block("minecraft:oak_planks");
+    let slide_rail = world.intern_block("minecraft:oak_fence");
+    let slide_canopy = world.intern_block("minecraft:yellow_wool");
+    let slide_canopy_b = world.intern_block("minecraft:red_wool");
+
+    for lu in &osm.landuses {
+        let is_park = matches!(lu.kind.as_str(), "park" | "garden" | "village_green");
+        let is_plaza = matches!(lu.kind.as_str(), "plaza" | "marketplace" | "pedestrian");
+        let is_playground = lu.kind == "playground";
+        let is_cemetery = lu.kind == "cemetery";
+        if !is_park && !is_plaza && !is_playground && !is_cemetery {
+            continue;
+        }
+        let (min_x, min_z, max_x, max_z) = polygon_bbox(&lu.polygon);
+        let x0 = (min_x.floor() as i32).max(1);
+        let z0 = (min_z.floor() as i32).max(1);
+        let x1 = (max_x.ceil() as i32).min(world.width as i32 - 2);
+        let z1 = (max_z.ceil() as i32).min(world.length as i32 - 2);
+        let cx = (x0 + x1) / 2;
+        let cz = (z0 + z1) / 2;
+        let span_x = (x1 - x0).max(1);
+        let span_z = (z1 - z0).max(1);
+        if span_x < 6 || span_z < 6 {
+            continue;
+        }
+
+        if is_cemetery {
+            // Neat rows of low stone headstones
+            for z in (z0 + 2..=z1 - 2).step_by(4) {
+                for x in (x0 + 2..=x1 - 2).step_by(3) {
+                    if !point_in_polygon(x as f64 + 0.5, z as f64 + 0.5, &lu.polygon) {
+                        continue;
+                    }
+                    let sy = world.get_surface_y(x, z);
+                    if world.get_block_id(x, sy + 1, z) == 0 && !world.block_name(world.get_block_id(x, sy, z)).contains("water") {
+                        world.set_block_id(x, sy + 1, z, headstone_id);
+                    }
+                }
+            }
+            continue;
+        }
+
+        if is_playground && point_in_polygon(cx as f64 + 0.5, cz as f64 + 0.5, &lu.polygon) {
+            let sy = world.get_surface_y(cx, cz);
+            if world.get_block_id(cx, sy + 1, cz) == 0 {
+                // Cozy wooden play tower with striped awning
+                for dz in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        world.set_block_id(cx + dx, sy + 2, cz + dz, slide_wood);
+                        if dx.abs() == 1 && dz.abs() == 1 {
+                            world.set_block_id(cx + dx, sy + 1, cz + dz, slide_rail);
+                            world.set_block_id(cx + dx, sy + 3, cz + dz, slide_rail);
+                        }
+                        world.set_block_id(
+                            cx + dx,
+                            sy + 4,
+                            cz + dz,
+                            if (dx + dz) % 2 == 0 { slide_canopy } else { slide_canopy_b },
+                        );
+                    }
+                }
+                world.set_block(cx, sy + 1, cz + 2, "minecraft:oak_stairs[facing=north,half=bottom]");
+            }
+            continue;
+        }
+
+        // Cross park pathways + benches + lanterns + flower beds + central fountain!
+        if is_park {
+            for x in x0..=x1 {
+                if point_in_polygon(x as f64 + 0.5, cz as f64 + 0.5, &lu.polygon) {
+                    for dz in -1i32..=1 {
+                        let sy = world.get_surface_y(x, cz + dz);
+                        let g = world.block_name(world.get_block_id(x, sy, cz + dz));
+                        if !g.contains("water") && !g.contains("concrete") {
+                            world.set_block_id(x, sy, cz + dz, if dz == 0 { path_stone } else { path_gravel });
+                            world.set_block_id(x, sy + 1, cz + dz, 0);
+                        }
+                    }
+                }
+            }
+            for z in z0..=z1 {
+                if point_in_polygon(cx as f64 + 0.5, z as f64 + 0.5, &lu.polygon) {
+                    for dx in -1i32..=1 {
+                        let sy = world.get_surface_y(cx + dx, z);
+                        let g = world.block_name(world.get_block_id(cx + dx, sy, z));
+                        if !g.contains("water") && !g.contains("concrete") {
+                            world.set_block_id(cx + dx, sy, z, if dx == 0 { path_stone } else { path_gravel });
+                            world.set_block_id(cx + dx, sy + 1, z, 0);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Benches, trash bins, flower beds & warm park lanterns spaced cleanly along paths
+        for x in (x0 + 3..=x1 - 3).step_by(9) {
+            if !point_in_polygon(x as f64 + 0.5, (cz + 2) as f64 + 0.5, &lu.polygon) {
+                continue;
+            }
+            let sy = world.get_surface_y(x, cz + 2);
+            let g = world.block_name(world.get_block_id(x, sy, cz + 2));
+            if g.contains("water") || world.get_block_id(x, sy + 1, cz + 2) != 0 {
+                continue;
+            }
+            if cfg.details.benches && (x / 9) % 2 == 0 {
+                world.set_block_id(x, sy + 1, cz + 2, bench_e);
+                if world.get_block_id(x + 1, sy + 1, cz + 2) == 0 {
+                    world.set_block_id(x + 1, sy + 1, cz + 2, bench_e);
+                }
+                if cfg.details.waste_baskets && world.get_block_id(x + 2, sy + 1, cz + 2) == 0 {
+                    world.set_block_id(x + 2, sy + 1, cz + 2, trash_id);
+                }
+            } else if cfg.roads.streetlights {
+                world.set_block(x, sy + 1, cz + 2, "minecraft:iron_bars");
+                world.set_block(x, sy + 2, cz + 2, "minecraft:iron_bars");
+                world.set_block(x, sy + 3, cz + 2, "minecraft:iron_bars");
+                world.set_block(x, sy + 4, cz + 2, "minecraft:lantern");
+            }
+            if is_park && world.in_bounds_xz(x, cz - 2) {
+                let fsy = world.get_surface_y(x, cz - 2);
+                if world.get_block_id(x, fsy + 1, cz - 2) == 0 && !world.block_name(world.get_block_id(x, fsy, cz - 2)).contains("water") {
+                    world.set_block_id(x, fsy, cz - 2, flower_bed_moss);
+                    let fid = flowers[(hash2d(x, cz, cfg.seed) as usize) % flowers.len()];
+                    world.set_block_id(x, fsy + 1, cz - 2, fid);
+                }
+            }
+        }
+
+        // Central decorative fountain on medium/large parks & plazas
+        if cfg.water.fountains && span_x >= 18 && span_z >= 18 && point_in_polygon(cx as f64 + 0.5, cz as f64 + 0.5, &lu.polygon) {
+            let fsy = world.get_surface_y(cx, cz);
+            for dz in -2i32..=2 {
+                for dx in -2i32..=2 {
+                    let is_rim = dx.abs() == 2 || dz.abs() == 2;
+                    world.set_block(
+                        cx + dx,
+                        fsy + 1,
+                        cz + dz,
+                        if is_rim { "minecraft:smooth_quartz" } else { "minecraft:water" },
+                    );
+                }
+            }
+            world.set_block(cx, fsy + 1, cz, "minecraft:smooth_quartz");
+            world.set_block(cx, fsy + 2, cz, "minecraft:water");
+        }
+    }
 
     // Point micro-details
     for node in &osm.nodes {

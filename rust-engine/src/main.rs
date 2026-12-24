@@ -310,8 +310,13 @@ fn run(config_path: &Path) -> Result<(), String> {
     emit_progress("vegetation", 86.0, "Planting OSM trees, custom canopies, forests & flora...");
     builders::vegetation::build_vegetation(&mut world, &final_osm, &cfg);
 
-    emit_progress("details", 89.0, "Placing street furniture, fences, monuments & micro-details...");
+    emit_progress("details", 89.0, "Placing street furniture, parks, yard fences & micro-details...");
     builders::details::build_details(&mut world, &final_osm, &cfg);
+
+    if !final_osm.border_lines.is_empty() || !final_osm.border_posts.is_empty() {
+        emit_progress("border", 91.0, "Building state border fortifications & KPP checkpoint...");
+        builders::border::build_state_border(&mut world, &final_osm, cfg.scale_meters_per_block.max(0.25));
+    }
 
     // Render shaded top-down preview + world icon.png
     let preview_path = world_dir.join("terraforge_preview.png");

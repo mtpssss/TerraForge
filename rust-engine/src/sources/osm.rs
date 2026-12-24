@@ -106,6 +106,8 @@ pub struct OsmData {
     pub waterways: Vec<OsmWaterway>,
     pub landuses: Vec<OsmLanduse>,
     pub barriers: Vec<OsmBarrier>,
+    pub border_lines: Vec<Vec<(f64, f64)>>,
+    pub border_posts: Vec<(f64, f64)>,
     pub nodes: Vec<OsmNodeFeature>,
     pub pois: Vec<OsmPoi>,
 }
@@ -206,13 +208,15 @@ fn build_full_query(s: f64, w: f64, n: f64, e: f64) -> String {
           way[\"leisure\"]({s},{w},{n},{e});\
           way[\"natural\"~\"wood|scrub|grassland|sand|beach|bare_rock|wetland|tree_row\"]({s},{w},{n},{e});\
           way[\"amenity\"~\"parking|fountain|marketplace\"]({s},{w},{n},{e});\
-          way[\"barrier\"~\"fence|wall|hedge|retaining_wall\"]({s},{w},{n},{e});\
+          way[\"barrier\"~\"fence|wall|hedge|retaining_wall|city_wall|border_control\"]({s},{w},{n},{e});\
+          way[\"boundary\"=\"administrative\"][\"admin_level\"=\"2\"]({s},{w},{n},{e});\
           node[\"natural\"=\"tree\"]({s},{w},{n},{e});\
           node[\"highway\"~\"street_lamp|traffic_signals\"]({s},{w},{n},{e});\
           node[\"amenity\"~\"bench|fountain|waste_basket\"]({s},{w},{n},{e});\
           node[\"historic\"~\"monument|memorial\"]({s},{w},{n},{e});\
           node[\"power\"~\"tower|pole\"]({s},{w},{n},{e});\
-          node[\"barrier\"=\"bollard\"]({s},{w},{n},{e});\
+          node[\"barrier\"~\"bollard|border_control\"]({s},{w},{n},{e});\
+          node[\"office\"=\"customs\"]({s},{w},{n},{e});\
           node[\"shop\"]({s},{w},{n},{e});\
           node[\"amenity\"~\"cafe|restaurant|pharmacy|bank|school|hospital|cinema|theatre|fuel|post_office|police|library|marketplace|bar|pub|fast_food\"]({s},{w},{n},{e});\
           node[\"tourism\"~\"museum|hotel|attraction|viewpoint\"]({s},{w},{n},{e});\
@@ -515,6 +519,9 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
                 Some("monument")
             } else if matches!(get("power"), Some("tower") | Some("pole")) {
                 Some("power_pole")
+            } else if get("barrier") == Some("border_control") || get("office") == Some("customs") {
+                data.border_posts.push((x, z));
+                None
             } else if get("barrier") == Some("bollard") {
                 Some("bollard")
             } else {
@@ -707,7 +714,20 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
             continue;
         }
 
+        if get("boundary") == Some("administrative") && get("admin_level") == Some("2") {
+            if pts.len() >= 2 {
+                data.border_lines.push(pts);
+            }
+            continue;
+        }
+
         if let Some(barrier) = get("barrier") {
+            if barrier == "border_control" {
+                let cx = pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64;
+                let cz = pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64;
+                data.border_posts.push((cx, cz));
+                continue;
+            }
             data.barriers.push(OsmBarrier {
                 points: pts,
                 kind: barrier.to_string(),
@@ -797,6 +817,24 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
             None => continue,
         };
         let get = |k: &str| tags.get(k).and_then(|v| v.as_str());
+        // Collect international state borders (admin_level=2) as polylines
+        if get("boundary") == Some("administrative") && get("admin_level") == Some("2") {
+            if let Some(members) = el.get("members").and_then(|v| v.as_array()) {
+                for m in members {
+                    if m.get("type").and_then(|v| v.as_str()) != Some("way") {
+                        continue;
+                    }
+                    if let Some(wid) = m.get("ref").and_then(|v| v.as_u64()) {
+                        if let Some(pts) = way_coords.get(&wid) {
+                            if pts.len() >= 2 {
+                                data.border_lines.push(pts.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         let btype = match get("building").or_else(|| get("building:part")) {
             Some(b) => b,
             None => continue,

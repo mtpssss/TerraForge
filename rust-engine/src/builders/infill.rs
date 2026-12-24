@@ -1,20 +1,32 @@
-//! Smart infill for sparsely mapped villages & towns (like rural Crimea/Russia
-//! where OSM has real streets, `landuse=residential`, and POIs, but almost zero
-//! drawn building polygons!). Uses real address/POI nodes + ESRI satellite roof
-//! colors & contrast along residential streets without touching well-mapped cities.
+//! Real satellite-imagery roof contour & oriented-footprint detector for sparsely
+//! mapped villages & towns (like Chapaevka where OSM has real streets & residential
+//! zones, but almost zero drawn building polygons).
+//! Instead of stamping random boxes along streets, this segments actual roof blobs
+//! directly from the ESRI satellite RGB image, extracts each building's real position,
+//! PCA rotation angle, dimensions, and dominant roof color!
 
-use crate::builders::{dist_point_to_segment, hash2d, point_in_polygon, polygon_bbox};
+use crate::builders::{dist_point_to_segment, point_in_polygon, polygon_bbox};
 use crate::config::GenerationConfig;
 use crate::sources::osm::{OsmBuilding, OsmData};
+use std::collections::VecDeque;
 
-fn rotated_rect(cx: f64, cz: f64, ux: f64, uz: f64, half_len: f64, half_wid: f64) -> Vec<(f64, f64)> {
+fn rotated_rect_bounds(
+    cx: f64,
+    cz: f64,
+    ux: f64,
+    uz: f64,
+    min_u: f64,
+    max_u: f64,
+    min_v: f64,
+    max_v: f64,
+) -> Vec<(f64, f64)> {
     let nx = -uz;
     let nz = ux;
     vec![
-        (cx - ux * half_len - nx * half_wid, cz - uz * half_len - nz * half_wid),
-        (cx + ux * half_len - nx * half_wid, cz + uz * half_len - nz * half_wid),
-        (cx + ux * half_len + nx * half_wid, cz + uz * half_len + nz * half_wid),
-        (cx - ux * half_len + nx * half_wid, cz - uz * half_len + nz * half_wid),
+        (cx + ux * min_u + nx * min_v, cz + uz * min_u + nz * min_v),
+        (cx + ux * max_u + nx * min_v, cz + uz * max_u + nz * min_v),
+        (cx + ux * max_u + nx * max_v, cz + uz * max_u + nz * max_v),
+        (cx + ux * min_u + nx * max_v, cz + uz * min_u + nz * max_v),
     ]
 }
 
@@ -36,82 +48,73 @@ fn nearest_road_dir(osm: &OsmData, px: f64, pz: f64) -> (f64, f64, f64) {
     (best_d, best_u.0, best_u.1)
 }
 
-fn sample_sat_patch(
-    sat: &[[u8; 3]],
-    w: usize,
-    l: usize,
-    cx: f64,
-    cz: f64,
-    half_r: i32,
-) -> ([u8; 3], f64, f64) {
-    let mut r_sum = 0.0f64;
-    let mut g_sum = 0.0f64;
-    let mut b_sum = 0.0f64;
-    let mut l_sum = 0.0f64;
-    let mut l_sq = 0.0f64;
-    let mut max_lum = 0.0f64;
-    let mut cnt = 0.0f64;
-    let ix = cx.round() as i32;
-    let iz = cz.round() as i32;
-    for dz in -half_r..=half_r {
-        for dx in -half_r..=half_r {
-            let px = ix + dx;
-            let pz = iz + dz;
-            if px < 0 || pz < 0 || (px as usize) >= w || (pz as usize) >= l {
-                continue;
-            }
-            let [r, g, b] = sat[pz as usize * w + px as usize];
-            let lum = 0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64;
-            r_sum += r as f64;
-            g_sum += g as f64;
-            b_sum += b as f64;
-            l_sum += lum;
-            l_sq += lum * lum;
-            if lum > max_lum {
-                max_lum = lum;
-            }
-            cnt += 1.0;
-        }
-    }
-    if cnt <= 0.0 {
-        return ([140, 130, 120], 0.0, 0.0);
-    }
-    let mean_l = l_sum / cnt;
-    let std_l = (l_sq / cnt - mean_l * mean_l).max(0.0).sqrt();
-    let avg = [
-        (r_sum / cnt).round() as u8,
-        (g_sum / cnt).round() as u8,
-        (b_sum / cnt).round() as u8,
-    ];
-    (avg, std_l, max_lum)
-}
-
 fn osm_roof_color_from_rgb(rgb: [u8; 3]) -> &'static str {
     let [r, g, b] = rgb;
     let ri = r as i32;
     let gi = g as i32;
     let bi = b as i32;
-    if ri > gi + 25 && ri > bi + 25 {
+    if ri > gi + 22 && ri > bi + 20 {
         "red"
-    } else if bi > ri + 18 && bi > gi + 10 {
+    } else if bi > ri + 16 && bi > gi + 8 {
         "blue"
-    } else if gi > ri + 15 && gi > bi + 15 {
+    } else if gi > ri + 16 && gi > bi + 12 {
         "green"
-    } else if ri > 155 && gi > 130 && bi < 120 {
+    } else if ri > 140 && gi > 118 && bi < 112 {
         "brown"
-    } else if ri > 180 && gi > 180 && bi > 180 {
+    } else if ri > 188 && gi > 188 && bi > 188 {
         "white"
-    } else if ri < 72 && gi < 72 && bi < 72 {
+    } else if ri < 88 && gi < 88 && bi < 88 {
         "dark_gray"
     } else {
         "gray"
     }
 }
 
-/// Synthesize realistic missing buildings from:
-/// 1) Unmapped OSM `addr:housenumber` / `shop` / `amenity` nodes.
-/// 2) Sparsely mapped `landuse=residential` streets guided by ESRI satellite imagery.
-/// Returns number of synthesized buildings added.
+/// Classify a satellite RGB pixel as a likely real roof (slate/metal/red/blue/green/terracotta/white).
+#[inline]
+fn is_roof_pixel(rgb: [u8; 3], local_bg_lum: f64) -> bool {
+    let [r, g, b] = rgb;
+    let rf = r as f64;
+    let gf = g as f64;
+    let bf = b as f64;
+    let lum = 0.299 * rf + 0.587 * gf + 0.114 * bf;
+    let max_c = rf.max(gf).max(bf);
+    let min_c = rf.min(gf).min(bf);
+    let sat = if max_c > 1.0 { (max_c - min_c) / max_c } else { 0.0 };
+    let greenness = gf - rf.max(bf);
+
+    // Reject deep dark shadows & dull dark vegetation
+    if lum < 68.0 {
+        return false;
+    }
+    // 1. Red / terracotta / burgundy metal or tile roofs (unmistakable vs grass/soil)
+    if rf >= 102.0 && (rf - gf) >= 18.0 && (rf - bf) >= 16.0 {
+        return true;
+    }
+    // 2. Blue / cyan metal roofs
+    if bf >= 92.0 && (bf - rf) >= 16.0 && bf >= gf - 4.0 {
+        return true;
+    }
+    // 3. Saturated painted green roofs (clearly brighter & bluer than dull tree canopies!)
+    if gf >= 100.0 && bf >= 74.0 && (gf - rf) >= 18.0 && sat >= 0.24 && lum >= local_bg_lum + 14.0 {
+        return true;
+    }
+    // 4. Bright galvanized / white / corrugated slate roofs standing out clearly above local background
+    if greenness < 9.0 && sat < 0.24 && lum >= 142.0 && lum >= local_bg_lum + 22.0 {
+        return true;
+    }
+    // 5. Crisp gray slate/metal roof contrasting sharply against grassy/earthy yard
+    if greenness < 6.0 && sat < 0.18 && lum >= 118.0 && lum <= 185.0 && (lum - local_bg_lum) >= 26.0 {
+        return true;
+    }
+    // 6. Warm brown/rust tile roof contrasting against surroundings
+    if rf >= 118.0 && rf >= gf + 8.0 && gf >= bf + 6.0 && (lum - local_bg_lum) >= 20.0 && lum >= 112.0 {
+        return true;
+    }
+    false
+}
+
+/// Detect real buildings directly from ESRI satellite roof blobs + unmapped OSM address/POI nodes.
 pub fn synthesize_missing_buildings(
     osm: &mut OsmData,
     satellite: Option<&[[u8; 3]]>,
@@ -128,100 +131,18 @@ pub fn synthesize_missing_buildings(
     let mut added = 0usize;
     let mut next_id = 900_000_000u64;
 
-    // Collect centers of existing buildings for fast clearance checks
-    let mut occupied: Vec<(f64, f64, f64)> = osm
-        .buildings
-        .iter()
-        .map(|b| {
-            let (min_x, min_z, max_x, max_z) = polygon_bbox(&b.polygon);
-            let cx = (min_x + max_x) * 0.5;
-            let cz = (min_z + max_z) * 0.5;
-            let r = ((max_x - min_x).powi(2) + (max_z - min_z).powi(2)).sqrt() * 0.5;
-            (cx, cz, r.max(2.0))
-        })
-        .collect();
-
-    let in_active_area = |x: f64, z: f64| -> bool {
-        let ix = x.round() as i32;
-        let iz = z.round() as i32;
-        if ix < 4 || iz < 4 || (ix as usize) + 4 >= width || (iz as usize) + 4 >= length {
-            return false;
-        }
-        if let Some(mask) = clip_mask {
-            return mask[iz as usize * width + ix as usize];
-        }
-        true
-    };
-
-    let has_forbidden_landuse = |x: f64, z: f64| -> bool {
-        for lu in &osm.landuses {
-            if matches!(
-                lu.kind.as_str(),
-                "farmland" | "forest" | "wood" | "cemetery" | "park" | "wetland" | "meadow" | "pitch" | "water"
-            ) && point_in_polygon(x, z, &lu.polygon)
-            {
-                return true;
-            }
-        }
-        for wp in &osm.water_polys {
-            if point_in_polygon(x, z, &wp.polygon) {
-                return true;
-            }
-        }
-        false
-    };
-
-    let in_residential_zone = |x: f64, z: f64| -> bool {
-        for lu in &osm.landuses {
-            if lu.kind == "residential" && point_in_polygon(x, z, &lu.polygon) {
-                return true;
-            }
-        }
-        false
-    };
-
-    let has_residential_poly = osm.landuses.iter().any(|l| l.kind == "residential");
-
-    let clear_of_roads = |x: f64, z: f64, min_extra_m: f64| -> bool {
-        for r in &osm.roads {
-            let half_w = (r.width_m / scale * 0.5).clamp(1.0, 14.0);
-            let req = half_w + min_extra_m / scale;
-            for i in 0..r.points.len().saturating_sub(1) {
-                let (ax, az) = r.points[i];
-                let (bx, bz) = r.points[i + 1];
-                if dist_point_to_segment(x, z, ax, az, bx, bz) < req {
-                    return false;
-                }
-            }
-        }
-        for ww in &osm.waterways {
-            let half_w = (ww.width_m / scale * 0.5).clamp(1.5, 12.0) + 4.0 / scale;
-            for i in 0..ww.points.len().saturating_sub(1) {
-                let (ax, az) = ww.points[i];
-                let (bx, bz) = ww.points[i + 1];
-                if dist_point_to_segment(x, z, ax, az, bx, bz) < half_w {
-                    return false;
-                }
-            }
-        }
-        true
-    };
-
-    let clear_of_buildings = |occ: &[(f64, f64, f64)], x: f64, z: f64, rad_blocks: f64| -> bool {
-        for &(ox, oz, orad) in occ {
-            let d = ((x - ox).powi(2) + (z - oz).powi(2)).sqrt();
-            if d < orad + rad_blocks {
-                return false;
-            }
-        }
-        true
-    };
-
-    // 1. Always materialize unmapped OSM `addr:housenumber` / `shop` / `amenity` nodes as real buildings!
+    // 1. Always materialize unmapped OSM `addr:housenumber` / `shop` / `amenity` nodes!
     let poi_snapshot = osm.pois.clone();
     for poi in &poi_snapshot {
-        if !in_active_area(poi.x, poi.z) {
+        let ix = poi.x.round() as i32;
+        let iz = poi.z.round() as i32;
+        if ix < 4 || iz < 4 || (ix as usize) + 4 >= width || (iz as usize) + 4 >= length {
             continue;
+        }
+        if let Some(mask) = clip_mask {
+            if !mask[iz as usize * width + ix as usize] {
+                continue;
+            }
         }
         if poi.addr_housenumber.is_none()
             && !matches!(
@@ -244,41 +165,28 @@ pub fn synthesize_missing_buildings(
         {
             continue;
         }
-        // Skip if already inside any existing building polygon
-        let already_inside = osm
-            .buildings
-            .iter()
-            .any(|b| point_in_polygon(poi.x, poi.z, &b.polygon));
-        if already_inside {
+        if osm.buildings.iter().any(|b| point_in_polygon(poi.x, poi.z, &b.polygon)) {
             continue;
         }
         let (_, ux, uz) = nearest_road_dir(osm, poi.x, poi.z);
-        let hl = 6.5 / scale;
-        let hw = 5.0 / scale;
-        let poly = rotated_rect(poi.x, poi.z, ux, uz, hl, hw);
+        let hl = 6.0 / scale;
+        let hw = 4.6 / scale;
+        let poly = rotated_rect_bounds(poi.x, poi.z, ux, uz, -hl, hl, -hw, hw);
         let is_shop = matches!(
             poi.category.as_deref(),
             Some("supermarket" | "convenience" | "shop" | "bakery" | "pharmacy" | "cafe" | "restaurant" | "post_office" | "bank")
         );
-        let btype = if is_shop {
-            "retail"
-        } else if poi.category.as_deref() == Some("school") {
-            "school"
-        } else {
-            "house"
-        };
-        let roof_col = satellite
-            .map(|sat| {
-                let (rgb, _, _) = sample_sat_patch(sat, width, length, poi.x, poi.z, (3.5 / scale).ceil() as i32);
-                osm_roof_color_from_rgb(rgb).to_string()
-            });
+        let roof_color = satellite.map(|sat| {
+            let rgb = sat[iz as usize * width + ix as usize];
+            osm_roof_color_from_rgb(rgb).to_string()
+        });
         osm.buildings.push(OsmBuilding {
             id: next_id,
             polygon: poly,
             holes: Vec::new(),
             is_part: false,
             height_m: 0.0,
-            levels: if is_shop { 1 } else { 1 },
+            levels: 1,
             flats: 0,
             roof_levels: 0,
             min_height_m: 0.0,
@@ -287,22 +195,32 @@ pub fn synthesize_missing_buildings(
             color: None,
             roof_shape: if is_shop { "flat".to_string() } else { "gabled".to_string() },
             has_explicit_roof_shape: false,
-            roof_color: roof_col,
+            roof_color,
             roof_material: None,
             roof_height_m: 0.0,
-            building_type: btype.to_string(),
+            building_type: if is_shop {
+                "retail"
+            } else if poi.category.as_deref() == Some("school") {
+                "school"
+            } else {
+                "house"
+            }
+            .to_string(),
             building_use: poi.category.clone(),
             name: poi.name.clone(),
             addr_housenumber: poi.addr_housenumber.clone(),
             addr_street: poi.addr_street.clone(),
         });
-        occupied.push((poi.x, poi.z, hl.max(hw) + 1.5 / scale));
         next_id += 1;
         added += 1;
     }
 
-    // 2. Sparsely mapped village infill along real residential/unclassified streets!
-    // Check overall residential building density so well-mapped cities (Moscow, Sudzha, etc.) are NEVER modified.
+    // 2. Satellite roof-contour detection (ONLY runs when OSM is sparsely mapped & satellite is available!)
+    let sat = match satellite {
+        Some(s) if s.len() == width * length => s,
+        _ => return added,
+    };
+
     let res_roads_len_m: f64 = osm
         .roads
         .iter()
@@ -318,142 +236,383 @@ pub fn synthesize_missing_buildings(
             sum
         })
         .sum();
-
     if res_roads_len_m < 80.0 {
         return added;
     }
-
-    // Only activate street infill if OSM has fewer than 1 mapped building per 45m of residential road!
-    let existing_count = osm.buildings.len();
     let expected_min = (res_roads_len_m / 45.0).max(12.0);
-    if (existing_count as f64) >= expected_min {
+    if (osm.buildings.len() as f64) >= expected_min {
         return added;
     }
 
-    // Collect candidate lots along residential streets (both sides, authentic village spacing)
-    let roads_snap = osm.roads.clone();
-    let max_infill = 420usize;
-    let mut infill_added = 0usize;
+    // Build exclusion mask (existing buildings, roads + verge, waterways, water, non-residential zones)
+    let mut blocked = vec![false; width * length];
+    let has_res_poly = osm.landuses.iter().any(|l| l.kind == "residential");
 
-    for (r_idx, road) in roads_snap.iter().enumerate() {
+    // Mark active search zone mask (inside landuse=residential, or within 42m of residential roads)
+    let mut allowed = vec![false; width * length];
+    if has_res_poly {
+        for lu in &osm.landuses {
+            if lu.kind != "residential" {
+                continue;
+            }
+            let (min_x, min_z, max_x, max_z) = polygon_bbox(&lu.polygon);
+            let x0 = (min_x.floor() as i32).max(2);
+            let z0 = (min_z.floor() as i32).max(2);
+            let x1 = (max_x.ceil() as i32).min(width as i32 - 3);
+            let z1 = (max_z.ceil() as i32).min(length as i32 - 3);
+            if x1 < x0 || z1 < z0 { continue; }
+            for z in (z0 as usize)..=(z1 as usize) {
+                for x in (x0 as usize)..=(x1 as usize) {
+                    if point_in_polygon(x as f64 + 0.5, z as f64 + 0.5, &lu.polygon) {
+                        allowed[z * width + x] = true;
+                    }
+                }
+            }
+        }
+    } else {
+        let search_r = (42.0 / scale).ceil() as i32;
+        for r in &osm.roads {
+            if !matches!(r.highway_type.as_str(), "residential" | "living_street" | "unclassified") {
+                continue;
+            }
+            for i in 0..r.points.len().saturating_sub(1) {
+                let (ax, az) = r.points[i];
+                let (bx, bz) = r.points[i + 1];
+                let x0 = (ax.min(bx).floor() as i32 - search_r).max(2);
+                let x1 = (ax.max(bx).ceil() as i32 + search_r).min(width as i32 - 3);
+                let z0 = (az.min(bz).floor() as i32 - search_r).max(2);
+                let z1 = (az.max(bz).ceil() as i32 + search_r).min(length as i32 - 3);
+                if x1 < x0 || z1 < z0 { continue; }
+                let sr_f = search_r as f64;
+                for z in (z0 as usize)..=(z1 as usize) {
+                    for x in (x0 as usize)..=(x1 as usize) {
+                        if dist_point_to_segment(x as f64 + 0.5, z as f64 + 0.5, ax, az, bx, bz) <= sr_f {
+                            allowed[z * width + x] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Block forbidden landuses & water polygons
+    for lu in &osm.landuses {
         if !matches!(
-            road.highway_type.as_str(),
-            "residential" | "living_street" | "unclassified" | "secondary"
+            lu.kind.as_str(),
+            "farmland" | "forest" | "wood" | "cemetery" | "park" | "wetland" | "meadow" | "pitch" | "water" | "parking"
         ) {
             continue;
         }
-        // Only place houses along secondary roads if explicitly inside landuse=residential!
-        let require_res_poly = road.highway_type == "secondary" || has_residential_poly;
-
-        let half_w_m = road.width_m.max(4.5) * 0.5;
-        let offset_m = half_w_m + 11.5;
-
-        for seg in 0..road.points.len().saturating_sub(1) {
-            if infill_added >= max_infill {
-                break;
+        let (min_x, min_z, max_x, max_z) = polygon_bbox(&lu.polygon);
+        let x0 = (min_x.floor() as i32).max(0);
+        let z0 = (min_z.floor() as i32).max(0);
+        let x1 = (max_x.ceil() as i32).min(width as i32 - 1);
+        let z1 = (max_z.ceil() as i32).min(length as i32 - 1);
+        if x1 < x0 || z1 < z0 { continue; }
+        for z in (z0 as usize)..=(z1 as usize) {
+            for x in (x0 as usize)..=(x1 as usize) {
+                if point_in_polygon(x as f64 + 0.5, z as f64 + 0.5, &lu.polygon) {
+                    blocked[z * width + x] = true;
+                }
             }
-            let (ax, az) = road.points[seg];
-            let (bx, bz) = road.points[seg + 1];
-            let seg_len_b = ((bx - ax).powi(2) + (bz - az).powi(2)).sqrt();
-            let seg_len_m = seg_len_b * scale;
-            if seg_len_m < 14.0 {
+        }
+    }
+    for wp in &osm.water_polys {
+        let (min_x, min_z, max_x, max_z) = polygon_bbox(&wp.polygon);
+        let x0 = (min_x.floor() as i32).max(0);
+        let z0 = (min_z.floor() as i32).max(0);
+        let x1 = (max_x.ceil() as i32).min(width as i32 - 1);
+        let z1 = (max_z.ceil() as i32).min(length as i32 - 1);
+        if x1 < x0 || z1 < z0 { continue; }
+        for z in (z0 as usize)..=(z1 as usize) {
+            for x in (x0 as usize)..=(x1 as usize) {
+                if point_in_polygon(x as f64 + 0.5, z as f64 + 0.5, &wp.polygon) {
+                    blocked[z * width + x] = true;
+                }
+            }
+        }
+    }
+
+    // Block existing OSM buildings (+ 2m buffer)
+    let b_buf = (2.0 / scale).ceil() as i32;
+    for b in &osm.buildings {
+        let (min_x, min_z, max_x, max_z) = polygon_bbox(&b.polygon);
+        let x0 = (min_x.floor() as i32 - b_buf).max(0);
+        let z0 = (min_z.floor() as i32 - b_buf).max(0);
+        let x1 = (max_x.ceil() as i32 + b_buf).min(width as i32 - 1);
+        let z1 = (max_z.ceil() as i32 + b_buf).min(length as i32 - 1);
+        if x1 < x0 || z1 < z0 { continue; }
+        for z in (z0 as usize)..=(z1 as usize) {
+            for x in (x0 as usize)..=(x1 as usize) {
+                blocked[z * width + x] = true;
+            }
+        }
+    }
+
+    // Block ALL roads & waterways (+ generous verge clearance so roads never turn into roofs!)
+    for r in &osm.roads {
+        let half_w = (r.width_m / scale * 0.5).clamp(1.0, 14.0) + (2.6 / scale);
+        let pad = half_w.ceil() as i32;
+        for i in 0..r.points.len().saturating_sub(1) {
+            let (ax, az) = r.points[i];
+            let (bx, bz) = r.points[i + 1];
+            let x0 = (ax.min(bx).floor() as i32 - pad).max(0);
+            let x1 = (ax.max(bx).ceil() as i32 + pad).min(width as i32 - 1);
+            let z0 = (az.min(bz).floor() as i32 - pad).max(0);
+            let z1 = (az.max(bz).ceil() as i32 + pad).min(length as i32 - 1);
+            if x1 < x0 || z1 < z0 { continue; }
+            for z in (z0 as usize)..=(z1 as usize) {
+                for x in (x0 as usize)..=(x1 as usize) {
+                    if dist_point_to_segment(x as f64 + 0.5, z as f64 + 0.5, ax, az, bx, bz) <= half_w {
+                        blocked[z * width + x] = true;
+                    }
+                }
+            }
+        }
+    }
+    for ww in &osm.waterways {
+        let half_w = (ww.width_m / scale * 0.5).clamp(1.5, 12.0) + (3.5 / scale);
+        let pad = half_w.ceil() as i32;
+        for i in 0..ww.points.len().saturating_sub(1) {
+            let (ax, az) = ww.points[i];
+            let (bx, bz) = ww.points[i + 1];
+            let x0 = (ax.min(bx).floor() as i32 - pad).max(0);
+            let x1 = (ax.max(bx).ceil() as i32 + pad).min(width as i32 - 1);
+            let z0 = (az.min(bz).floor() as i32 - pad).max(0);
+            let z1 = (az.max(bz).ceil() as i32 + pad).min(length as i32 - 1);
+            if x1 < x0 || z1 < z0 { continue; }
+            for z in (z0 as usize)..=(z1 as usize) {
+                for x in (x0 as usize)..=(x1 as usize) {
+                    if dist_point_to_segment(x as f64 + 0.5, z as f64 + 0.5, ax, az, bx, bz) <= half_w {
+                        blocked[z * width + x] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // Build integral luminance image for O(1) wide local background calculation (~24m window)
+    let mut lum_grid = vec![0.0f64; width * length];
+    let mut integral = vec![0.0f64; (width + 1) * (length + 1)];
+    for z in 0..length {
+        let mut row_sum = 0.0;
+        for x in 0..width {
+            let [r, g, b] = sat[z * width + x];
+            let lum = 0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64;
+            lum_grid[z * width + x] = lum;
+            row_sum += lum;
+            integral[(z + 1) * (width + 1) + (x + 1)] = integral[z * (width + 1) + (x + 1)] + row_sum;
+        }
+    }
+
+    let bg_r = (14.0 / scale).round().clamp(5.0, 18.0) as i32;
+    let mut raw_mask = vec![false; width * length];
+    for z in 2..(length.saturating_sub(2)) {
+        for x in 2..(width.saturating_sub(2)) {
+            let idx = z * width + x;
+            if !allowed[idx] || blocked[idx] {
                 continue;
             }
-            let ux = (bx - ax) / seg_len_b;
-            let uz = (bz - az) / seg_len_b;
+            if let Some(cm) = clip_mask {
+                if !cm[idx] {
+                    continue;
+                }
+            }
+            let x0 = (x as i32 - bg_r).max(0) as usize;
+            let z0 = (z as i32 - bg_r).max(0) as usize;
+            let x1 = (x as i32 + bg_r).min(width as i32 - 1) as usize;
+            let z1 = (z as i32 + bg_r).min(length as i32 - 1) as usize;
+            let area = ((x1 - x0 + 1) * (z1 - z0 + 1)) as f64;
+            let sum = integral[(z1 + 1) * (width + 1) + (x1 + 1)]
+                - integral[z0 * (width + 1) + (x1 + 1)]
+                - integral[(z1 + 1) * (width + 1) + x0]
+                + integral[z0 * (width + 1) + x0];
+            let local_bg = sum / area;
+            if is_roof_pixel(sat[idx], local_bg) {
+                raw_mask[idx] = true;
+            }
+        }
+    }
+
+    // Morphological 3x3 majority smoothing (removes 1px speckles & bridges chimney gaps on real roofs)
+    let mut clean_mask = vec![false; width * length];
+    for z in 1..(length.saturating_sub(1)) {
+        for x in 1..(width.saturating_sub(1)) {
+            let idx = z * width + x;
+            if blocked[idx] || !allowed[idx] {
+                continue;
+            }
+            let mut cnt = 0u8;
+            for dz in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let nx = (x as i32 + dx) as usize;
+                    let nz = (z as i32 + dz) as usize;
+                    if raw_mask[nz * width + nx] {
+                        cnt += 1;
+                    }
+                }
+            }
+            clean_mask[idx] = if raw_mask[idx] { cnt >= 4 } else { cnt >= 6 };
+        }
+    }
+
+    // 4-connected flood-fill to extract REAL roof blobs & fit PCA-oriented footprints!
+    let mut visited = vec![false; width * length];
+    let px_area_m2 = scale * scale;
+    let min_area_m2 = 28.0;
+    let max_area_m2 = 580.0;
+    let min_px = (min_area_m2 / px_area_m2).ceil().max(4.0) as usize;
+    let max_px = (max_area_m2 / px_area_m2).floor().max(25.0) as usize;
+    let max_detected = 550usize;
+    let mut det_count = 0usize;
+
+    let mut q: VecDeque<(usize, usize)> = VecDeque::new();
+    for z in 2..(length.saturating_sub(2)) {
+        for x in 2..(width.saturating_sub(2)) {
+            if det_count >= max_detected {
+                break;
+            }
+            let start = z * width + x;
+            if !clean_mask[start] || visited[start] {
+                continue;
+            }
+            visited[start] = true;
+            q.clear();
+            q.push_back((x, z));
+            let mut pts: Vec<(usize, usize)> = Vec::new();
+            let mut r_sum = 0u64;
+            let mut g_sum = 0u64;
+            let mut b_sum = 0u64;
+            let mut min_bx = x;
+            let mut max_bx = x;
+            let mut min_bz = z;
+            let mut max_bz = z;
+
+            while let Some((px, pz)) = q.pop_front() {
+                let rgb = sat[pz * width + px];
+                r_sum += rgb[0] as u64;
+                g_sum += rgb[1] as u64;
+                b_sum += rgb[2] as u64;
+                if px < min_bx { min_bx = px; }
+                if px > max_bx { max_bx = px; }
+                if pz < min_bz { min_bz = pz; }
+                if pz > max_bz { max_bz = pz; }
+                pts.push((px, pz));
+
+                for (nx, nz) in [(px - 1, pz), (px + 1, pz), (px, pz - 1), (px, pz + 1)] {
+                    if nx >= 1 && nz >= 1 && nx + 1 < width && nz + 1 < length {
+                        let ni = nz * width + nx;
+                        if clean_mask[ni] && !visited[ni] {
+                            visited[ni] = true;
+                            q.push_back((nx, nz));
+                        }
+                    }
+                }
+            }
+
+            let n = pts.len();
+            if n < min_px || n > max_px {
+                continue;
+            }
+
+            // Compute PCA centroid & principal orientation directly from the real satellite roof pixels!
+            let mut cx = 0.0f64;
+            let mut cz = 0.0f64;
+            for &(px, pz) in &pts {
+                cx += px as f64 + 0.5;
+                cz += pz as f64 + 0.5;
+            }
+            cx /= n as f64;
+            cz /= n as f64;
+
+            let mut cxx = 0.0f64;
+            let mut czz = 0.0f64;
+            let mut cxz = 0.0f64;
+            for &(px, pz) in &pts {
+                let dx = (px as f64 + 0.5) - cx;
+                let dz = (pz as f64 + 0.5) - cz;
+                cxx += dx * dx;
+                czz += dz * dz;
+                cxz += dx * dz;
+            }
+            // Principal axis angle: 0.5 * atan2(2*cxz, cxx - czz)
+            let theta = 0.5 * (2.0 * cxz).atan2(cxx - czz);
+            let ux = theta.cos();
+            let uz = theta.sin();
             let nx = -uz;
             let nz = ux;
 
-            let step_m = 21.0;
-            let mut d_m = 10.0;
-            while d_m < seg_len_m - 6.0 && infill_added < max_infill {
-                let d_b = d_m / scale;
-                for side in [-1.0f64, 1.0f64] {
-                    let h = hash2d(
-                        (r_idx * 131 + seg * 17) as i32,
-                        (d_m.round() as i32) * 3 + if side > 0.0 { 1 } else { 2 },
-                        cfg.seed,
-                    );
-                    let jitter_off = ((h % 9) as f64 - 4.0) * 0.7;
-                    let off_b = (offset_m + jitter_off) / scale;
-                    let cx = ax + ux * d_b + nx * off_b * side;
-                    let cz = az + uz * d_b + nz * off_b * side;
-
-                    if !in_active_area(cx, cz) || has_forbidden_landuse(cx, cz) {
-                        continue;
-                    }
-                    if require_res_poly && !in_residential_zone(cx, cz) {
-                        continue;
-                    }
-                    if !clear_of_roads(cx, cz, 5.5) {
-                        continue;
-                    }
-
-                    // Varied private village house dimensions (9–14m × 7–10m)
-                    let hl_m = 4.8 + ((h >> 8) % 24) as f64 * 0.1;
-                    let hw_m = 3.6 + ((h >> 16) % 16) as f64 * 0.1;
-                    let hl_b = hl_m / scale;
-                    let hw_b = hw_m / scale;
-                    let foot_rad = (hl_b.powi(2) + hw_b.powi(2)).sqrt() * 0.85;
-
-                    if !clear_of_buildings(&occupied, cx, cz, foot_rad + 2.8 / scale) {
-                        continue;
-                    }
-
-                    // Satellite check: skip uniform dark green trees / empty flat field patches
-                    let mut roof_color: Option<String> = None;
-                    if let Some(sat) = satellite {
-                        let (rgb, std_l, max_l) = sample_sat_patch(
-                            sat,
-                            width,
-                            length,
-                            cx,
-                            cz,
-                            (4.5 / scale).ceil().max(2.0) as i32,
-                        );
-                        let is_uniform_empty = std_l < 11.0 && max_l < 135.0;
-                        let is_pure_tree = rgb[1] > rgb[0].saturating_add(16) && rgb[1] > rgb[2].saturating_add(16) && max_l < 120.0;
-                        if is_uniform_empty || is_pure_tree {
-                            continue;
-                        }
-                        roof_color = Some(osm_roof_color_from_rgb(rgb).to_string());
-                    }
-
-                    let poly = rotated_rect(cx, cz, ux, uz, hl_b, hw_b);
-                    let levels = if h % 7 == 0 { 2 } else { 1 };
-                    let roof_shape = if h % 3 == 0 { "hipped" } else { "gabled" };
-
-                    osm.buildings.push(OsmBuilding {
-                        id: next_id,
-                        polygon: poly,
-                        holes: Vec::new(),
-                        is_part: false,
-                        height_m: 0.0,
-                        levels,
-                        flats: 0,
-                        roof_levels: 0,
-                        min_height_m: 0.0,
-                        min_level: 0,
-                        material: None,
-                        color: None,
-                        roof_shape: roof_shape.to_string(),
-                        has_explicit_roof_shape: false,
-                        roof_color,
-                        roof_material: None,
-                        roof_height_m: 0.0,
-                        building_type: "house".to_string(),
-                        building_use: None,
-                        name: None,
-                        addr_housenumber: None,
-                        addr_street: None,
-                    });
-                    occupied.push((cx, cz, foot_rad));
-                    next_id += 1;
-                    added += 1;
-                    infill_added += 1;
-                }
-                d_m += step_m;
+            let mut min_u = f64::MAX;
+            let mut max_u = f64::MIN;
+            let mut min_v = f64::MAX;
+            let mut max_v = f64::MIN;
+            for &(px, pz) in &pts {
+                let dx = (px as f64 + 0.5) - cx;
+                let dz = (pz as f64 + 0.5) - cz;
+                let u = dx * ux + dz * uz;
+                let v = dx * nx + dz * nz;
+                if u < min_u { min_u = u; }
+                if u > max_u { max_u = u; }
+                if v < min_v { min_v = v; }
+                if v > max_v { max_v = v; }
             }
+
+            let obb_len = (max_u - min_u + 1.0).max(2.0);
+            let obb_wid = (max_v - min_v + 1.0).max(2.0);
+            let obb_area = obb_len * obb_wid;
+            let solidity = (n as f64) / obb_area.max(1.0);
+            let aspect = obb_len.max(obb_wid) / obb_len.min(obb_wid).max(0.5);
+
+            // Reject skinny road fragments & irregular yard/tree noise
+            if solidity < 0.36 || aspect > 3.8 {
+                continue;
+            }
+            // Reject tiny thin walls (< 4.2m wide)
+            if obb_wid * scale < 4.2 || obb_len * scale < 4.8 {
+                continue;
+            }
+
+            let avg_rgb = [
+                (r_sum / n as u64) as u8,
+                (g_sum / n as u64) as u8,
+                (b_sum / n as u64) as u8,
+            ];
+            let roof_color = osm_roof_color_from_rgb(avg_rgb).to_string();
+            let area_m2 = n as f64 * px_area_m2;
+
+            // Slightly tighten oriented box so MC footprint matches visual roof tightly
+            let pad = 0.35;
+            let poly = rotated_rect_bounds(cx, cz, ux, uz, min_u + pad, max_u - pad, min_v + pad, max_v - pad);
+            let levels = if area_m2 > 260.0 { 2 } else { 1 };
+            let roof_shape = if aspect < 1.35 && area_m2 > 120.0 { "hipped" } else { "gabled" };
+
+            osm.buildings.push(OsmBuilding {
+                id: next_id,
+                polygon: poly,
+                holes: Vec::new(),
+                is_part: false,
+                height_m: 0.0,
+                levels,
+                flats: 0,
+                roof_levels: 0,
+                min_height_m: 0.0,
+                min_level: 0,
+                material: None,
+                color: None,
+                roof_shape: roof_shape.to_string(),
+                has_explicit_roof_shape: false,
+                roof_color: Some(roof_color),
+                roof_material: None,
+                roof_height_m: 0.0,
+                building_type: if area_m2 < 46.0 { "shed" } else { "house" }.to_string(),
+                building_use: None,
+                name: None,
+                addr_housenumber: None,
+                addr_street: None,
+            });
+            next_id += 1;
+            added += 1;
+            det_count += 1;
         }
     }
 

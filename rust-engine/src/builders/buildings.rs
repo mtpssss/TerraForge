@@ -1807,9 +1807,14 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                             z,
                             if floor_idx == 0 || is_tall_tower { win_tall_id } else { win_id },
                         );
-                        // Exterior projecting window sill + cozy flower box on rural/historic ground windows!
-                        if cfg.buildings.awnings_balconies && kit.has_sills && in_floor_y == 1 && !is_door_col {
-                            if floor_idx == 0 && (kit.timber_frame || b.id % 2 == 0) && hash2d(x, z, b.id) % 3 == 0 {
+                        // Exterior projecting window sill ONLY above ground level (no goofy slabs sticking out at ground feet!)
+                        if cfg.buildings.awnings_balconies
+                            && kit.has_sills
+                            && in_floor_y == 1
+                            && !is_door_col
+                            && (floor_idx > 0 || y - 1 > start_y + 1)
+                        {
+                            if floor_idx == 1 && kit.timber_frame && hash2d(x, z, b.id) % 3 == 0 {
                                 set_if_air(world, x + nx, y - 1, z + nz, planter_moss_id);
                                 set_if_air(world, x + nx, y, z + nz, planter_flower_id);
                             } else {
@@ -2164,31 +2169,77 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             let drum_id = world.intern_block("minecraft:white_terracotta");
             let drum_trim_id = world.intern_block("minecraft:smooth_quartz");
             let dome_gold_id = world.intern_block("minecraft:gold_block");
-            let cross_id = world.intern_block("minecraft:yellow_concrete");
-            let arch_glass_id = world.intern_block("minecraft:yellow_stained_glass");
+            let dome_shade_id = world.intern_block("minecraft:yellow_terracotta");
+            let arch_glass_id = world.intern_block("minecraft:light_blue_stained_glass");
             let bell_id = world.intern_block("minecraft:lantern");
+            let cross_v_id = world.intern_block("minecraft:end_rod[facing=up]");
+            let cross_w_id = world.intern_block("minecraft:end_rod[facing=west]");
+            let cross_e_id = world.intern_block("minecraft:end_rod[facing=east]");
+            let church_roof_id = world.intern_block("minecraft:oxidized_copper");
 
-            let build_cupola = |w: &mut VoxelWorld, bx: i32, bz: i32, r: i32, drum_h: i32, with_cross: bool| {
-                let (base_cy, _) = w.highest_solid_y(bx, bz);
-                // 1. White masonry drum with lancet windows & glowing core
-                for dy in 1..=drum_h {
-                    let yy = (base_cy + dy).min(314);
-                    for dz in -r..=r {
-                        for dx in -r..=r {
-                            // Octagonal corner bevel for large drums
-                            if r >= 2 && dx.abs() == r && dz.abs() == r {
-                                continue;
+            // Ground every column solidly down into the roof/nave so NOTHING ever floats!
+            let ground_col = |w: &mut VoxelWorld, cx: i32, cz: i32, from_y: i32, mat_id: u16| {
+                let min_stop = (base_y).max(-60);
+                let mut yy = from_y;
+                while yy >= min_stop {
+                    if !w.in_bounds(cx, yy, cz) {
+                        break;
+                    }
+                    if w.get_block_id(cx, yy, cz) != 0 {
+                        break;
+                    }
+                    w.set_block_id(cx, yy, cz, mat_id);
+                    yy -= 1;
+                }
+            };
+
+            // Sample safe solid anchor across the whole tower/drum footprint (never one ridge pixel!)
+            let footprint_anchor_y = |w: &VoxelWorld, bx: i32, bz: i32, r: i32| -> i32 {
+                let mut max_y = top_y;
+                let mut found = false;
+                for dz in -r..=r {
+                    for dx in -r..=r {
+                        let px = bx + dx;
+                        let pz = bz + dz;
+                        if is_in(px, pz) {
+                            let (hy, _) = w.highest_solid_y(px, pz);
+                            if !found || hy > max_y {
+                                max_y = hy;
+                                found = true;
                             }
-                            let on_rim = dx.abs() == r || dz.abs() == r;
+                        }
+                    }
+                }
+                max_y.clamp(top_y, 300)
+            };
+
+            let build_cupola = |w: &mut VoxelWorld, bx: i32, bz: i32, r: i32, drum_h: i32| {
+                let anchor_y = footprint_anchor_y(w, bx, bz, r);
+                // 1. White masonry drum with grounded skirt down to sloped roof + lancet windows
+                for dz in -r..=r {
+                    for dx in -r..=r {
+                        if r >= 2 && dx.abs() == r && dz.abs() == r {
+                            continue;
+                        }
+                        let on_rim = dx.abs() == r || dz.abs() == r;
+                        // Ground EVERY rim column solidly into the roof (zero floating gaps!)
+                        if on_rim {
+                            ground_col(w, bx + dx, bz + dz, anchor_y, drum_id);
+                        } else {
+                            ground_col(w, bx + dx, bz + dz, anchor_y, roof_id);
+                        }
+                        for dy in 1..=drum_h {
+                            let yy = (anchor_y + dy).min(314);
                             if on_rim {
                                 let is_win = dy >= 2 && dy < drum_h && (dx == 0 || dz == 0);
+                                let is_corner_p = r >= 2 && (dx.abs() == r - 1 && dz.abs() == r - 1 || dx.abs() == r && dz.abs() == r);
                                 w.set_block_id(
                                     bx + dx,
                                     yy,
                                     bz + dz,
                                     if is_win {
                                         arch_glass_id
-                                    } else if dy == drum_h {
+                                    } else if dy == drum_h || is_corner_p {
                                         drum_trim_id
                                     } else {
                                         drum_id
@@ -2204,70 +2255,80 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         }
                     }
                 }
-                // 2. Sculpted golden onion dome
-                let dome_base = (base_cy + drum_h + 1).min(315);
-                let bulb_h = (r * 2 + 1).clamp(3, 6);
+                // 2. Stepped cornice collar beneath the golden onion dome
+                let dome_base = (anchor_y + drum_h + 1).min(315);
+                let bulb_h = if r >= 2 { 5 } else { 3 };
                 for dy in 0..bulb_h {
                     let yy = (dome_base + dy).min(316);
-                    let cur_r = if dy == 0 {
-                        r
-                    } else if dy == 1 && r >= 2 {
-                        r
-                    } else if dy == bulb_h - 1 {
-                        0
-                    } else {
-                        (r - 1).max(0)
+                    let (cur_r, mat): (i32, u16) = match (r, dy) {
+                        (2, 0) => (2, drum_trim_id),
+                        (2, 1) => (2, dome_gold_id),
+                        (2, 2) => (2, dome_shade_id),
+                        (2, 3) => (1, dome_gold_id),
+                        (2, _) => (0, dome_gold_id),
+                        (_, 0) => (1, dome_gold_id),
+                        (_, 1) => (1, dome_shade_id),
+                        _ => (0, dome_gold_id),
                     };
                     for dz in -cur_r..=cur_r {
                         for dx in -cur_r..=cur_r {
                             if cur_r >= 2 && dx.abs() == cur_r && dz.abs() == cur_r {
                                 continue;
                             }
-                            w.set_block_id(bx + dx, yy, bz + dz, dome_gold_id);
+                            w.set_block_id(bx + dx, yy, bz + dz, mat);
                         }
                     }
                 }
-                // 3. Gilded cross crowning the cupola
-                if with_cross {
-                    let top_d = (dome_base + bulb_h).min(316);
-                    w.set_block_id(bx, top_d, bz, dome_gold_id);
-                    w.set_block_id(bx, (top_d + 1).min(317), bz, cross_id);
-                    w.set_block_id(bx, (top_d + 2).min(318), bz, cross_id);
-                    w.set_block_id(bx - 1, (top_d + 1).min(317), bz, cross_id);
-                    w.set_block_id(bx + 1, (top_d + 1).min(317), bz, cross_id);
-                }
+                // 3. Sleek glowing gilded Orthodox cross (end_rod, NEVER chunky yellow blocks!)
+                let top_d = (dome_base + bulb_h).min(315);
+                w.set_block_id(bx, top_d, bz, dome_gold_id);
+                w.set_block_id(bx, (top_d + 1).min(316), bz, cross_v_id);
+                w.set_block_id(bx, (top_d + 2).min(317), bz, cross_v_id);
+                w.set_block_id(bx, (top_d + 3).min(318), bz, cross_v_id);
+                w.set_block_id(bx - 1, (top_d + 2).min(317), bz, cross_w_id);
+                w.set_block_id(bx + 1, (top_d + 2).min(317), bz, cross_e_id);
             };
 
             let sx = cx_f.round() as i32;
             let sz = cz_f.round() as i32;
             let main_r = if fw >= 11 && fl >= 11 { 2 } else { 1 };
             let main_drum_h = if main_r >= 2 { 5 } else { 3 };
-            build_cupola(world, sx, sz, main_r, main_drum_h, true);
+            build_cupola(world, sx, sz, main_r, main_drum_h);
 
-            // 4 corner cupolas on large cathedrals/churches (classic Russian five-dome temple!)
-            if area_m2 >= 220.0 && fw >= 13 && fl >= 13 {
+            // 4 side cupolas strictly inside the footprint (classic Russian five-dome temple!)
+            if area_m2 >= 240.0 && fw >= 15 && fl >= 15 {
                 let off = 4;
                 for (ox, oz) in [(-off, -off), (off, -off), (-off, off), (off, off)] {
-                    if is_in(sx + ox, sz + oz) {
-                        build_cupola(world, sx + ox, sz + oz, 1, 3, true);
+                    let qx = sx + ox;
+                    let qz = sz + oz;
+                    if is_in(qx - 1, qz) && is_in(qx + 1, qz) && is_in(qx, qz - 1) && is_in(qx, qz + 1) {
+                        build_cupola(world, qx, qz, 1, 3);
                     }
                 }
             }
 
-            // Tall Bell Tower (колокольня) rising above the entrance end of medium/large churches!
-            if fw >= 9 || fl >= 9 {
+            // Solidly anchored Bell Tower (колокольня) placed strictly INSIDE the nave footprint!
+            if fw >= 11 || fl >= 11 {
+                let br: i32 = 2;
                 let (btx, btz) = if fw >= fl {
-                    (x0 + 2, sz)
+                    ((x0 + br + 1).min(sx - 3), sz)
                 } else {
-                    (sx, z0 + 2)
+                    (sx, (z0 + br + 1).min(sz - 3))
                 };
-                if is_in(btx, btz) && ((btx - sx).abs() >= 3 || (btz - sz).abs() >= 3) {
-                    let (bt_base, _) = world.highest_solid_y(btx, btz);
-                    let bt_h = if fw >= 12 || fl >= 12 { 10 } else { 7 };
-                    let br: i32 = 2;
+                if ((btx - sx).abs() >= 3 || (btz - sz).abs() >= 3) && is_in(btx, btz) {
+                    let bt_base = footprint_anchor_y(world, btx, btz, br);
+                    let bt_h = if fw >= 14 || fl >= 14 { 10 } else { 7 };
+                    // Solidly ground ALL bell-tower walls all the way into the roof/nave/ground!
+                    for dz in -br..=br {
+                        for dx in -br..=br {
+                            let is_rim_bt = dx.abs() == br || dz.abs() == br;
+                            ground_col(world, btx + dx, btz + dz, bt_base, if is_rim_bt { drum_id } else { plinth_id });
+                        }
+                    }
                     for dy in 1..=bt_h {
-                        let yy = (bt_base + dy).min(314);
+                        let yy = (bt_base + dy).min(312);
                         let is_belfry = dy >= bt_h - 3 && dy < bt_h;
+                        let is_mid_win = dy >= 2 && dy <= bt_h - 5;
                         for dz in -br..=br {
                             for dx in -br..=br {
                                 let is_corner_bt = dx.abs() == br && dz.abs() == br;
@@ -2275,12 +2336,18 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                                 if is_rim_bt {
                                     if is_belfry && !is_corner_bt {
                                         world.set_block_id(btx + dx, yy, btz + dz, air_id);
+                                    } else if is_mid_win && (dx == 0 || dz == 0) {
+                                        world.set_block_id(btx + dx, yy, btz + dz, arch_glass_id);
                                     } else {
                                         world.set_block_id(
                                             btx + dx,
                                             yy,
                                             btz + dz,
-                                            if dy == bt_h || is_corner_bt { drum_trim_id } else { drum_id },
+                                            if dy == bt_h || dy == bt_h - 4 || is_corner_bt {
+                                                drum_trim_id
+                                            } else {
+                                                drum_id
+                                            },
                                         );
                                     }
                                 } else if dy == bt_h - 4 {
@@ -2293,27 +2360,31 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                             }
                         }
                     }
-                    // Tapered spire tent roof + small golden bulb + cross atop the bell tower!
-                    let spire_base = (bt_base + bt_h + 1).min(315);
-                    for sdy in 0..4 {
-                        let yy = (spire_base + sdy).min(317);
-                        let sr = (2 - sdy).max(0);
+                    // Graceful copper tent spire + golden bulb + sleek end_rod cross atop the bell tower!
+                    let spire_base = (bt_base + bt_h + 1).min(313);
+                    for sdy in 0..5 {
+                        let yy = (spire_base + sdy).min(316);
+                        let sr: i32 = match sdy {
+                            0 => 2,
+                            1 | 2 => 1,
+                            _ => 0,
+                        };
+                        let smat = if sdy >= 3 { dome_gold_id } else { church_roof_id };
                         for dz in -sr..=sr {
                             for dx in -sr..=sr {
-                                world.set_block_id(
-                                    btx + dx,
-                                    yy,
-                                    btz + dz,
-                                    if sdy >= 2 { dome_gold_id } else { roof_id },
-                                );
+                                if sr >= 2 && dx.abs() == sr && dz.abs() == sr {
+                                    continue;
+                                }
+                                world.set_block_id(btx + dx, yy, btz + dz, smat);
                             }
                         }
                     }
-                    let ctop = (spire_base + 4).min(317);
-                    world.set_block_id(btx, ctop, btz, cross_id);
-                    world.set_block_id(btx, (ctop + 1).min(318), btz, cross_id);
-                    world.set_block_id(btx - 1, ctop, btz, cross_id);
-                    world.set_block_id(btx + 1, ctop, btz, cross_id);
+                    let ctop = (spire_base + 5).min(316);
+                    world.set_block_id(btx, ctop, btz, cross_v_id);
+                    world.set_block_id(btx, (ctop + 1).min(317), btz, cross_v_id);
+                    world.set_block_id(btx, (ctop + 2).min(318), btz, cross_v_id);
+                    world.set_block_id(btx - 1, (ctop + 1).min(317), btz, cross_w_id);
+                    world.set_block_id(btx + 1, (ctop + 1).min(317), btz, cross_e_id);
                 }
             }
         }

@@ -1,3 +1,4 @@
+pub mod border;
 pub mod buildings;
 pub mod details;
 pub mod infill;

@@ -235,6 +235,13 @@ fn draw_logo(buf: &mut [i8], kind: &str) {
             fill_rect(buf, 44, 46, 84, 54, C_WHITE);
             fill_rect(buf, 58, 37, 70, 47, C_INDIGO);
         }
+        "border" => {
+            // Bold red/white border shield emblem
+            fill_rect(buf, 42, 14, 86, 52, C_WHITE);
+            fill_rect(buf, 46, 18, 82, 48, C_BRIGHT_RED);
+            fill_rect(buf, 46, 30, 82, 36, C_WHITE);
+            fill_rect(buf, 61, 18, 67, 48, C_WHITE);
+        }
         "school" | "hospital" => {
             fill_rect(buf, 48, 12, 80, 50, C_WHITE);
             if kind == "hospital" {
