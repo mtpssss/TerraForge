@@ -47,6 +47,10 @@ function mergeConfig(saved?: Partial<GenerationConfig>): GenerationConfig {
         ? saved.palette.excluded_blocks
         : DEFAULT_CONFIG.palette.excluded_blocks,
     },
+    post_war: {
+      ...DEFAULT_CONFIG.post_war,
+      ...(saved.post_war || {}),
+    },
   };
 }
 

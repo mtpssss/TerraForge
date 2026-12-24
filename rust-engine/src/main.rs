@@ -132,7 +132,7 @@ fn run(config_path: &Path) -> Result<(), String> {
         .connect_timeout(Duration::from_secs(8))
         .tcp_nodelay(true)
         .pool_max_idle_per_host(4)
-        .user_agent("TerraForge-Obsidian/1.6.1 (Minecraft Real World Generator)")
+        .user_agent("TerraForge-Obsidian/1.7.0 (Minecraft Real World Generator)")
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -325,6 +325,11 @@ fn run(config_path: &Path) -> Result<(), String> {
     if !final_osm.border_lines.is_empty() || !final_osm.border_posts.is_empty() {
         emit_progress("border", 91.0, "Building state border fortifications & KPP checkpoint...");
         builders::border::build_state_border(&mut world, &final_osm, cfg.scale_meters_per_block.max(0.25));
+    }
+
+    if cfg.post_war.enabled {
+        emit_progress("post_war", 91.5, "Applying Post-War ruins, fires, smoke plumes & craters...");
+        builders::post_war::apply_post_war_mode(&mut world, &final_osm, &cfg);
     }
 
     // Render shaded top-down preview + world icon.png

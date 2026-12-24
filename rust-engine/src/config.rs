@@ -39,6 +39,39 @@ pub struct GenerationConfig {
     // Customizable block palette
     #[serde(default)]
     pub palette: BlockPaletteSettings,
+    // Post-war destruction / ruins mode
+    #[serde(default)]
+    pub post_war: PostWarSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PostWarSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_destruction")]
+    pub destruction: f64, // 0.1 .. 1.0
+    #[serde(default = "default_true")]
+    pub fires: bool,
+    #[serde(default = "default_true")]
+    pub craters: bool,
+    #[serde(default = "default_true")]
+    pub rubble: bool,
+}
+
+fn default_destruction() -> f64 {
+    0.65
+}
+
+impl Default for PostWarSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            destruction: default_destruction(),
+            fires: true,
+            craters: true,
+            rubble: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

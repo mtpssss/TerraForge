@@ -8,6 +8,7 @@ import {
   Trees,
   Sparkles,
   Palette,
+  Flame,
   Database,
   FolderOpen,
 } from 'lucide-react';
@@ -36,6 +37,7 @@ type SettingsSection =
   | 'vegetation'
   | 'details'
   | 'palette'
+  | 'post_war'
   | 'sources';
 
 const SECTIONS: { id: SettingsSection; label: string; icon: React.ElementType }[] = [
@@ -46,6 +48,7 @@ const SECTIONS: { id: SettingsSection; label: string; icon: React.ElementType }[
   { id: 'vegetation', label: 'Природа и биомы', icon: Trees },
   { id: 'details', label: 'Микродетали', icon: Sparkles },
   { id: 'palette', label: 'Палитра блоков', icon: Palette },
+  { id: 'post_war', label: 'После войны', icon: Flame },
   { id: 'sources', label: 'Источники и экспорт', icon: Database },
 ];
 
@@ -1235,6 +1238,110 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 checked={config.export.write_icon}
                 onChange={(c) => update('export', { ...config.export, write_icon: c })}
               />
+            </InteractiveGlassCard>
+          </div>
+        )}
+
+        {section === 'post_war' && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <InteractiveGlassCard className="p-5 space-y-5">
+              <div>
+                <h3 className="font-display font-semibold text-[15px] text-ink-primary flex items-center gap-2">
+                  <Flame size={16} className="text-orange-400" />
+                  Режим «После войны»
+                </h3>
+                <p className="text-[12px] text-ink-muted mt-0.5">
+                  Разрушает дома, выбивает окна, обрушивает крыши, добавляет пожары, дым от костров, воронки и обгоревшие деревья
+                </p>
+              </div>
+
+              <GlassToggle
+                label="Включить режим «После войны»"
+                description="Применяет боевые разрушения ко всей выбранной карте"
+                checked={config.post_war.enabled}
+                onChange={(c) => update('post_war', { ...config.post_war, enabled: c })}
+              />
+
+              <div className={config.post_war.enabled ? '' : 'opacity-50 pointer-events-none'}>
+                <GlassSlider
+                  label="Интенсивность разрушений"
+                  value={Math.round(config.post_war.destruction * 100)}
+                  min={10}
+                  max={100}
+                  step={5}
+                  decimals={0}
+                  suffix="%"
+                  onChange={(v) =>
+                    update('post_war', { ...config.post_war, destruction: v / 100 })
+                  }
+                />
+              </div>
+
+              <div className="space-y-3 pt-1">
+                <GlassToggle
+                  label="Пожары и дым"
+                  description="Огонь, раскалённые блоки и столбы дыма из костров"
+                  checked={config.post_war.fires}
+                  onChange={(c) => update('post_war', { ...config.post_war, fires: c })}
+                />
+                <GlassToggle
+                  label="Воронки на дорогах и земле"
+                  description="Кратеры от снарядов с выбросами грунта и гари"
+                  checked={config.post_war.craters}
+                  onChange={(c) => update('post_war', { ...config.post_war, craters: c })}
+                />
+                <GlassToggle
+                  label="Завалы и обгоревшие деревья"
+                  description="Осыпавшиеся кирпичи/щебень вокруг руин и голые стволы"
+                  checked={config.post_war.rubble}
+                  onChange={(c) => update('post_war', { ...config.post_war, rubble: c })}
+                />
+              </div>
+            </InteractiveGlassCard>
+
+            <InteractiveGlassCard className="p-5 space-y-4">
+              <h3 className="font-display font-semibold text-[15px] text-ink-primary">
+                Быстрые сценарии
+              </h3>
+              <div className="grid grid-cols-1 gap-2.5">
+                {[
+                  {
+                    title: 'Локальные повреждения',
+                    sub: '35% · выборочные пробоины, разбитые окна, редкий дым',
+                    cfg: { enabled: true, destruction: 0.35, fires: true, craters: false, rubble: true },
+                  },
+                  {
+                    title: 'После боёв',
+                    sub: '65% · обрушенные крыши, воронки, пожары, завалы и голые деревья',
+                    cfg: { enabled: true, destruction: 0.65, fires: true, craters: true, rubble: true },
+                  },
+                  {
+                    title: 'Тотальные руины',
+                    sub: '95% · почти все здания разрушены, сильные пожары и кратеры',
+                    cfg: { enabled: true, destruction: 0.95, fires: true, craters: true, rubble: true },
+                  },
+                  {
+                    title: 'Обычный мир',
+                    sub: 'Отключить все разрушения',
+                    cfg: { enabled: false, destruction: 0.65, fires: true, craters: true, rubble: true },
+                  },
+                ].map((sc) => (
+                  <button
+                    key={sc.title}
+                    type="button"
+                    onClick={() => update('post_war', sc.cfg)}
+                    className={`text-left p-3.5 rounded-xl border transition-all active:scale-[0.99] ${
+                      config.post_war.enabled === sc.cfg.enabled &&
+                      (!sc.cfg.enabled || Math.abs(config.post_war.destruction - sc.cfg.destruction) < 0.05)
+                        ? 'glass-strong border-accent shadow-[var(--shadow-accent-glow)]'
+                        : 'glass border-[var(--color-border-primary)] hover:border-[var(--glass-border-hover)]'
+                    }`}
+                  >
+                    <div className="text-[13px] font-semibold text-ink-primary">{sc.title}</div>
+                    <div className="text-[11px] text-ink-muted mt-0.5">{sc.sub}</div>
+                  </button>
+                ))}
+              </div>
             </InteractiveGlassCard>
           </div>
         )}

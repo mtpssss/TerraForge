@@ -2,6 +2,7 @@ pub mod border;
 pub mod buildings;
 pub mod details;
 pub mod infill;
+pub mod post_war;
 pub mod railways;
 pub mod roads;
 pub mod terrain;

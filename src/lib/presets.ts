@@ -347,6 +347,14 @@ export const DEFAULT_CONFIG: GenerationConfig = {
     default_roof_style: 'auto',
     excluded_blocks: [],
   },
+
+  post_war: {
+    enabled: false,
+    destruction: 0.65,
+    fires: true,
+    craters: true,
+    rubble: true,
+  },
 };
 
 export interface LandmarkPreset {

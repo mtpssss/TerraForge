@@ -221,10 +221,15 @@ pub fn synthesize_missing_buildings(
         _ => return added,
     };
 
-    let res_roads_len_m: f64 = osm
+    let active_roads_len_m: f64 = osm
         .roads
         .iter()
-        .filter(|r| matches!(r.highway_type.as_str(), "residential" | "living_street" | "unclassified"))
+        .filter(|r| {
+            matches!(
+                r.highway_type.as_str(),
+                "residential" | "living_street" | "unclassified" | "service" | "track" | "tertiary" | "secondary"
+            )
+        })
         .map(|r| {
             let mut sum = 0.0;
             for i in 0..r.points.len().saturating_sub(1) {
@@ -236,19 +241,29 @@ pub fn synthesize_missing_buildings(
             sum
         })
         .sum();
-    if res_roads_len_m < 40.0 {
+    if active_roads_len_m < 40.0
+        && !osm.landuses.iter().any(|l| {
+            matches!(
+                l.kind.as_str(),
+                "residential" | "commercial" | "retail" | "industrial" | "farmyard"
+            )
+        })
+    {
         return added;
     }
 
     // Build exclusion mask (existing buildings, roads + verge, waterways, water, non-residential zones)
     let mut blocked = vec![false; width * length];
 
-    // Active search zone = UNION of residential/commercial/retail landuse polygons
-    // AND a 48m corridor along ALL residential/unclassified/service/tertiary/secondary streets!
-    // (Previously if OSM had even ONE tiny residential polygon, 90% of the town outside it was ignored!)
+    // Active search zone = UNION of residential/commercial/retail/industrial/farmyard/construction polygons
+    // AND corridors along residential/unclassified/service/track/secondary/primary roads!
+    // (Previously industrial/farmyard zones & long barns outside residential polygons were completely skipped!)
     let mut allowed = vec![false; width * length];
     for lu in &osm.landuses {
-        if !matches!(lu.kind.as_str(), "residential" | "commercial" | "retail" | "village_green") {
+        if !matches!(
+            lu.kind.as_str(),
+            "residential" | "commercial" | "retail" | "village_green" | "industrial" | "farmyard" | "construction" | "allotments"
+        ) {
             continue;
         }
         let (min_x, min_z, max_x, max_z) = polygon_bbox(&lu.polygon);
@@ -265,11 +280,11 @@ pub fn synthesize_missing_buildings(
             }
         }
     }
-    let search_r = (48.0 / scale).ceil() as i32;
+    let search_r = (58.0 / scale).ceil() as i32;
     for r in &osm.roads {
         if !matches!(
             r.highway_type.as_str(),
-            "residential" | "living_street" | "unclassified" | "tertiary" | "secondary" | "service"
+            "residential" | "living_street" | "unclassified" | "tertiary" | "secondary" | "primary" | "service" | "track"
         ) {
             continue;
         }
@@ -402,7 +417,7 @@ pub fn synthesize_missing_buildings(
         }
     }
 
-    let bg_r = (14.0 / scale).round().clamp(5.0, 18.0) as i32;
+    let bg_r = (26.0 / scale).round().clamp(8.0, 28.0) as i32;
     let mut raw_mask = vec![false; width * length];
     for z in 2..(length.saturating_sub(2)) {
         for x in 2..(width.saturating_sub(2)) {
@@ -457,7 +472,7 @@ pub fn synthesize_missing_buildings(
     let mut visited = vec![false; width * length];
     let px_area_m2 = scale * scale;
     let min_area_m2 = 24.0;
-    let max_area_m2 = 900.0;
+    let max_area_m2 = 6000.0;
     let min_px = (min_area_m2 / px_area_m2).ceil().max(4.0) as usize;
     let max_px = (max_area_m2 / px_area_m2).floor().max(25.0) as usize;
     let max_detected = 3500usize;
@@ -560,8 +575,10 @@ pub fn synthesize_missing_buildings(
             let solidity = (n as f64) / obb_area.max(1.0);
             let aspect = obb_len.max(obb_wid) / obb_len.min(obb_wid).max(0.5);
 
-            // Reject skinny road fragments & irregular yard/tree noise
-            if solidity < 0.34 || aspect > 3.8 {
+            // Reject skinny road fragments & irregular yard/tree noise,
+            // while ALLOWING long rectangular barns, cowsheds, hangars & warehouses (aspect up to 12:1)!
+            let min_sol = if aspect > 4.0 { 0.42 } else { 0.34 };
+            if solidity < min_sol || aspect > 12.0 {
                 continue;
             }
             // Reject tiny thin walls (< 3.8m wide)
@@ -580,8 +597,32 @@ pub fn synthesize_missing_buildings(
             // Slightly tighten oriented box so MC footprint matches visual roof tightly
             let pad = 0.35;
             let poly = rotated_rect_bounds(cx, cz, ux, uz, min_u + pad, max_u - pad, min_v + pad, max_v - pad);
-            let levels = if area_m2 > 260.0 { 2 } else { 1 };
-            let roof_shape = if aspect < 1.35 && area_m2 > 120.0 { "hipped" } else { "gabled" };
+            let is_long_hall = area_m2 >= 260.0 && (aspect >= 2.2 || area_m2 >= 750.0);
+            let levels = if area_m2 >= 750.0 || is_long_hall {
+                2
+            } else if area_m2 > 260.0 {
+                2
+            } else {
+                1
+            };
+            let roof_shape = if is_long_hall {
+                "gabled"
+            } else if aspect < 1.35 && area_m2 > 120.0 {
+                "hipped"
+            } else {
+                "gabled"
+            };
+            let btype = if area_m2 < 46.0 {
+                "shed"
+            } else if is_long_hall {
+                if matches!(roof_color.as_str(), "red" | "brown") {
+                    "barn"
+                } else {
+                    "warehouse"
+                }
+            } else {
+                "house"
+            };
 
             osm.buildings.push(OsmBuilding {
                 id: next_id,
@@ -597,11 +638,11 @@ pub fn synthesize_missing_buildings(
                 material: None,
                 color: None,
                 roof_shape: roof_shape.to_string(),
-                has_explicit_roof_shape: false,
+                has_explicit_roof_shape: is_long_hall,
                 roof_color: Some(roof_color),
                 roof_material: None,
-                roof_height_m: 0.0,
-                building_type: if area_m2 < 46.0 { "shed" } else { "house" }.to_string(),
+                roof_height_m: if is_long_hall { 5.2 } else { 0.0 },
+                building_type: btype.to_string(),
                 building_use: None,
                 name: None,
                 addr_housenumber: None,

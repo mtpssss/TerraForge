@@ -844,6 +844,7 @@ fn floor_height_for_type(btype: &str, buse: Option<&str>, default_mpl: f64) -> f
         "office" | "hotel" | "hospital" | "university" | "college" => 3.9,
         "school" | "kindergarten" | "civic" | "public" | "townhall" => 3.8,
         "retail" | "supermarket" | "mall" | "commercial" => 4.6,
+        "barn" | "farm_auxiliary" | "cowshed" | "stable" | "sty" => 4.8,
         "industrial" | "warehouse" | "hangar" | "factory" | "manufacture" => 6.2,
         "train_station" | "transportation" | "sports_hall" | "stadium" => 7.0,
         "church" | "cathedral" | "chapel" | "mosque" | "temple" | "synagogue" => 6.5,
@@ -1002,8 +1003,9 @@ fn infer_roof_shape(b: &OsmBuilding, area_m2: f64, default_style: &str, kit_defa
         "mosque" | "synagogue" => "dome".to_string(),
         "tower" | "water_tower" => "pyramidal".to_string(),
         "garage" | "garages" | "industrial" | "warehouse" | "hangar" => {
-            if h < 45 { "gabled" } else { "flat" }.to_string()
+            if h < 75 { "gabled" } else { "flat" }.to_string()
         }
+        "barn" | "farm_auxiliary" | "cowshed" | "stable" | "sty" => "gabled".to_string(),
         "office" | "commercial" | "mall" | "supermarket" => kit_default.to_string(),
         "apartments" | "residential" | "dormitory" => {
             if kit_default == "flat" && h >= 55 {

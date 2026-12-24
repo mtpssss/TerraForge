@@ -182,6 +182,15 @@ export interface GenerationConfig {
   };
 
   palette: BlockPaletteSettings;
+  post_war: PostWarSettings;
+}
+
+export interface PostWarSettings {
+  enabled: boolean;
+  destruction: number;
+  fires: boolean;
+  craters: boolean;
+  rubble: boolean;
 }
 
 export interface GenerationResult {
