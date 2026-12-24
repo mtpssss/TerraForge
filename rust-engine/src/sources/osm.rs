@@ -110,6 +110,8 @@ pub struct OsmData {
     pub barriers: Vec<OsmBarrier>,
     pub border_lines: Vec<Vec<(f64, f64)>>,
     pub border_posts: Vec<(f64, f64)>,
+    pub aeroway_polys: Vec<Vec<(f64, f64)>>,
+    pub aeroway_lines: Vec<(Vec<(f64, f64)>, f64)>, // (points, width_m)
     pub nodes: Vec<OsmNodeFeature>,
     pub pois: Vec<OsmPoi>,
 }
@@ -204,6 +206,7 @@ fn build_full_query(s: f64, w: f64, n: f64, e: f64) -> String {
           relation[\"building\"]({s},{w},{n},{e});\
           way[\"highway\"]({s},{w},{n},{e});\
           way[\"railway\"]({s},{w},{n},{e});\
+          way[\"aeroway\"~\"runway|taxiway|apron|helipad|aerodrome\"]({s},{w},{n},{e});\
           way[\"natural\"=\"water\"]({s},{w},{n},{e});\
           way[\"waterway\"]({s},{w},{n},{e});\
           way[\"landuse\"]({s},{w},{n},{e});\
@@ -237,6 +240,7 @@ fn build_core_query(s: f64, w: f64, n: f64, e: f64) -> String {
           relation[\"building\"]({s},{w},{n},{e});\
           way[\"highway\"]({s},{w},{n},{e});\
           way[\"railway\"]({s},{w},{n},{e});\
+          way[\"aeroway\"~\"runway|taxiway|apron|helipad|aerodrome\"]({s},{w},{n},{e});\
           way[\"natural\"=\"water\"]({s},{w},{n},{e});\
           way[\"waterway\"]({s},{w},{n},{e});\
           node[\"shop\"]({s},{w},{n},{e});\
@@ -685,6 +689,26 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
                     rail_type: rt.to_string(),
                 });
             }
+            continue;
+        }
+
+        if let Some(aw) = get("aeroway") {
+            let width_m = get("width").and_then(parse_number).unwrap_or(match aw {
+                "runway" => 55.0,
+                "taxiway" => 26.0,
+                "helipad" => 24.0,
+                _ => 22.0,
+            });
+            let is_closed = pts.len() >= 4
+                && ((pts[0].0 - pts[pts.len() - 1].0).abs() < 1.5
+                    && (pts[0].1 - pts[pts.len() - 1].1).abs() < 1.5);
+            if matches!(aw, "aerodrome" | "apron" | "helipad") && pts.len() >= 3 && (is_closed || aw != "runway") {
+                data.aeroway_polys.push(pts.clone());
+            }
+            if is_closed && aw == "runway" {
+                data.aeroway_polys.push(pts.clone());
+            }
+            data.aeroway_lines.push((pts, width_m));
             continue;
         }
 

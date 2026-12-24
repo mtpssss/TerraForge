@@ -307,11 +307,11 @@ pub fn synthesize_missing_buildings(
         }
     }
 
-    // Block forbidden landuses & water polygons
+    // Block forbidden landuses, airports/aerodromes, military airbases, railways & water polygons
     for lu in &osm.landuses {
         if !matches!(
             lu.kind.as_str(),
-            "farmland" | "forest" | "wood" | "cemetery" | "park" | "wetland" | "meadow" | "pitch" | "water" | "parking"
+            "farmland" | "forest" | "wood" | "cemetery" | "park" | "wetland" | "meadow" | "pitch" | "water" | "parking" | "military" | "railway"
         ) {
             continue;
         }
@@ -325,6 +325,65 @@ pub fn synthesize_missing_buildings(
             for x in (x0 as usize)..=(x1 as usize) {
                 if point_in_polygon(x as f64 + 0.5, z as f64 + 0.5, &lu.polygon) {
                     blocked[z * width + x] = true;
+                }
+            }
+        }
+    }
+    // Block entire airport aerodromes, aprons, helipads, runways & taxiways (+ generous safety buffers)
+    // so parked airplanes & concrete runways NEVER turn into fake buildings!
+    for ap in &osm.aeroway_polys {
+        let (min_x, min_z, max_x, max_z) = polygon_bbox(ap);
+        let pad = (12.0 / scale).ceil() as i32;
+        let x0 = (min_x.floor() as i32 - pad).max(0);
+        let z0 = (min_z.floor() as i32 - pad).max(0);
+        let x1 = (max_x.ceil() as i32 + pad).min(width as i32 - 1);
+        let z1 = (max_z.ceil() as i32 + pad).min(length as i32 - 1);
+        if x1 < x0 || z1 < z0 { continue; }
+        for z in (z0 as usize)..=(z1 as usize) {
+            for x in (x0 as usize)..=(x1 as usize) {
+                if point_in_polygon(x as f64 + 0.5, z as f64 + 0.5, ap) {
+                    blocked[z * width + x] = true;
+                }
+            }
+        }
+    }
+    for (pts, aw_width_m) in &osm.aeroway_lines {
+        let half_w = (*aw_width_m / scale * 0.5) + (24.0 / scale);
+        let pad = half_w.ceil() as i32;
+        for i in 0..pts.len().saturating_sub(1) {
+            let (ax, az) = pts[i];
+            let (bx, bz) = pts[i + 1];
+            let x0 = (ax.min(bx).floor() as i32 - pad).max(0);
+            let x1 = (ax.max(bx).ceil() as i32 + pad).min(width as i32 - 1);
+            let z0 = (az.min(bz).floor() as i32 - pad).max(0);
+            let z1 = (az.max(bz).ceil() as i32 + pad).min(length as i32 - 1);
+            if x1 < x0 || z1 < z0 { continue; }
+            for z in (z0 as usize)..=(z1 as usize) {
+                for x in (x0 as usize)..=(x1 as usize) {
+                    if dist_point_to_segment(x as f64 + 0.5, z as f64 + 0.5, ax, az, bx, bz) <= half_w {
+                        blocked[z * width + x] = true;
+                    }
+                }
+            }
+        }
+    }
+    // Block railway tracks (+ 8m buffer so freight trains never become long buildings)
+    for rw in &osm.railways {
+        let half_w = 8.0 / scale;
+        let pad = half_w.ceil() as i32;
+        for i in 0..rw.points.len().saturating_sub(1) {
+            let (ax, az) = rw.points[i];
+            let (bx, bz) = rw.points[i + 1];
+            let x0 = (ax.min(bx).floor() as i32 - pad).max(0);
+            let x1 = (ax.max(bx).ceil() as i32 + pad).min(width as i32 - 1);
+            let z0 = (az.min(bz).floor() as i32 - pad).max(0);
+            let z1 = (az.max(bz).ceil() as i32 + pad).min(length as i32 - 1);
+            if x1 < x0 || z1 < z0 { continue; }
+            for z in (z0 as usize)..=(z1 as usize) {
+                for x in (x0 as usize)..=(x1 as usize) {
+                    if dist_point_to_segment(x as f64 + 0.5, z as f64 + 0.5, ax, az, bx, bz) <= half_w {
+                        blocked[z * width + x] = true;
+                    }
                 }
             }
         }
@@ -575,9 +634,9 @@ pub fn synthesize_missing_buildings(
             let solidity = (n as f64) / obb_area.max(1.0);
             let aspect = obb_len.max(obb_wid) / obb_len.min(obb_wid).max(0.5);
 
-            // Reject skinny road fragments & irregular yard/tree noise,
-            // while ALLOWING long rectangular barns, cowsheds, hangars & warehouses (aspect up to 12:1)!
-            let min_sol = if aspect > 4.0 { 0.42 } else { 0.34 };
+            // Reject skinny road/runway fragments & irregular yard/tree noise,
+            // while ALLOWING solid rectangular barns, cowsheds, hangars & warehouses (aspect up to 12:1)!
+            let min_sol = if aspect > 4.2 { 0.56 } else if aspect > 3.2 { 0.42 } else { 0.34 };
             if solidity < min_sol || aspect > 12.0 {
                 continue;
             }
@@ -591,6 +650,15 @@ pub fn synthesize_missing_buildings(
                 (g_sum / n as u64) as u8,
                 (b_sum / n as u64) as u8,
             ];
+            let [ar, ag, ab] = avg_rgb;
+            let avg_lum = 0.299 * ar as f64 + 0.587 * ag as f64 + 0.114 * ab as f64;
+            let max_ac = ar.max(ag).max(ab) as f64;
+            let min_ac = ar.min(ag).min(ab) as f64;
+            let avg_sat = if max_ac > 1.0 { (max_ac - min_ac) / max_ac } else { 0.0 };
+            // Reject glare-white uncolored tarmac/concrete/airplane silhouettes on large footprints
+            if (n as f64 * px_area_m2) >= 220.0 && avg_lum >= 184.0 && avg_sat < 0.08 {
+                continue;
+            }
             let roof_color = osm_roof_color_from_rgb(avg_rgb).to_string();
             let area_m2 = n as f64 * px_area_m2;
 
