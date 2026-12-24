@@ -304,42 +304,42 @@ fn select_kit(
             accent_glow: false,
         },
         "ru_village" => ArchitecturalKit {
-            plinth: "minecraft:cobblestone",
+            plinth: "minecraft:stone_bricks",
             pilaster: "minecraft:spruce_log",
-            wall: "minecraft:spruce_planks",
+            wall: "minecraft:oak_planks",
             wall_palette: &[
-                "minecraft:spruce_planks",
                 "minecraft:oak_planks",
-                "minecraft:dark_oak_planks",
-                "minecraft:stripped_spruce_log",
+                "minecraft:spruce_planks",
+                "minecraft:birch_planks",
                 "minecraft:white_terracotta",
+                "minecraft:calcite",
             ],
-            wall_accent: "minecraft:oak_log",
-            belt_course: "minecraft:spruce_log",
+            wall_accent: "minecraft:spruce_planks",
+            belt_course: "minecraft:oak_planks",
             cornice: "minecraft:dark_oak_planks",
-            window: "minecraft:light_blue_stained_glass",
-            window_tall: "minecraft:yellow_stained_glass",
+            window: "minecraft:light_gray_stained_glass",
+            window_tall: "minecraft:white_stained_glass",
             roof: "minecraft:red_terracotta",
             roof_palette: &[
                 "minecraft:red_terracotta",
-                "minecraft:spruce_planks",
                 "minecraft:dark_oak_planks",
+                "minecraft:spruce_planks",
+                "minecraft:deepslate_tiles",
                 "minecraft:oxidized_copper",
-                "minecraft:terracotta",
             ],
             roof_trim: "minecraft:dark_oak_slab",
             balcony_slab: "minecraft:spruce_slab",
             balcony_rail: "minecraft:spruce_fence",
-            awning: "minecraft:spruce_slab",
-            sill_slab: "minecraft:white_terracotta",
-            floor: "minecraft:spruce_planks",
+            awning: "minecraft:dark_oak_slab",
+            sill_slab: "minecraft:spruce_slab",
+            floor: "minecraft:oak_planks",
             light: "minecraft:lantern",
             door_wood: "minecraft:spruce_door",
             chimney: "minecraft:bricks",
             has_balconies: false,
-            has_sills: true,
+            has_sills: false,
             curtain_wall: false,
-            timber_frame: true,
+            timber_frame: false,
             default_roof: "gabled",
             accent_glow: false,
         },
@@ -1930,14 +1930,15 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             }
 
             if is_edge {
-                let win_step = if kit.curtain_wall {
+                let is_small_house = fw <= 7 || fl <= 7 || area_m2 < 72.0;
+                let win_step = if kit.curtain_wall || is_small_house {
                     2
                 } else {
                     cfg.buildings.window_spacing.max(2) as i32
                 };
                 let coord_along = if is_ns_wall { x - x0 } else { z - z0 };
-                // Intermediate bay divider pilaster on wide facades (gives big buildings rich vertical rhythm!)
-                let is_bay_rib = modular && !is_corner && !is_windowless && (coord_along.rem_euclid(win_step * 2) == 0);
+                // Intermediate bay divider pilaster ONLY on larger facades (never zebra-stripe tiny wooden cottages!)
+                let is_bay_rib = modular && !is_small_house && !is_corner && !is_windowless && (coord_along.rem_euclid(win_step * 2) == 0);
                 let is_win_col = !is_corner && !is_bay_rib && (coord_along.rem_euclid(win_step) == 1);
                 let is_door_col = door_pos == Some((x, z)) || second_door_pos == Some((x, z));
                 let door_hinge = if second_door_pos == Some((x, z)) { "right" } else { "left" };
@@ -2017,8 +2018,8 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         continue;
                     }
 
-                    // 5. Horizontal Belt Course / Timber Frame Beam between floors
-                    if modular && is_floor_band && rel_y > 0 {
+                    // 5. Horizontal Belt Course / Timber Frame Beam between floors (skip clutter on tiny 1-story houses!)
+                    if modular && !is_small_house && is_floor_band && rel_y > 0 {
                         world.set_block_id(
                             x,
                             y,
@@ -2142,17 +2143,22 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
 
                     if depth >= 1 && depth <= pod_depth && lat.abs() <= pod_half {
                         is_podjezd_zone = true;
-                        // Oriented staircase rising away from entrance landing (depth == 1 stays wide flat lobby!)
+                        // Place stairs against the side wall on 5-wide lobbies so the central hall stays 100% open!
+                        let stair_lat = if pod_half >= 2 { -2 } else { -1 };
                         let stair_start_d = 2;
                         let stair_end_d = (stair_start_d + level_h).min(pod_depth);
-                        if lat == -1 && depth >= stair_start_d && depth < stair_end_d {
+                        if lat == stair_lat && depth >= stair_start_d && depth < stair_end_d {
                             is_pod_stair = true;
                             pod_stair_step = depth - stair_start_d;
-                        } else if lat == -1 && (depth == 1 || depth == stair_end_d) {
+                        } else if lat == stair_lat && (depth == 1 || depth == stair_end_d) {
                             is_pod_stair_clear = true;
                         }
-                        // Safety railing on upper landings beside stairwell opening (gap at apartment doors!)
-                        if lat == 0 && depth >= stair_start_d && depth < stair_end_d {
+                        // Safety railing ONLY on wide 5-block lobbies, never blocking entrance, elevator, or apt doors!
+                        if pod_half >= 2
+                            && lat == stair_lat + 1
+                            && depth >= stair_start_d + 1
+                            && depth < stair_end_d - 1
+                        {
                             is_pod_stair_rail = true;
                         }
                         // Elevator shaft tucked on the right side of the lobby (5+ floor buildings)
@@ -2171,11 +2177,11 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         if has_elev && lat == pod_half && depth == 2 {
                             is_pod_elevator_wall = true;
                         }
-                        // Ground-floor mailboxes & bulletin board on right wall of vestibule (never blocking entry!)
+                        // Ground-floor mailboxes & bulletin board neatly on the far right wall (never near stairs/door!)
                         if !has_elev && lat == pod_half && depth == 1 && !near_ext_door {
                             is_pod_mailbox = true;
                         }
-                        if lat == pod_half && depth == 2 && !near_ext_door {
+                        if !has_elev && lat == pod_half && depth == 2 && !near_ext_door {
                             is_pod_notice = true;
                         }
                         let _ = sf;
@@ -2255,7 +2261,8 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     let in_floor_y = rel_y % level_h;
 
                     if rel_y == 0 || in_floor_y == 0 {
-                        if is_stair_col && floor_idx > 0 && stair_step >= 1 {
+                        // ALWAYS keep the ENTIRE stairwell shaft open on upper floors (including step 0 so you never hit your head!)
+                        if (is_stair_col || is_stair_clear) && floor_idx > 0 && !is_stair_clear {
                             world.set_block_id(x, y, z, air_id);
                         } else if is_pod_elevator_shaft && floor_idx > 0 {
                             world.set_block_id(x, y, z, air_id);
@@ -2283,8 +2290,11 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         }
                     } else if is_pod_elevator_door && in_floor_y >= 3 {
                         world.set_block_id(x, y, z, elevator_frame_id);
-                    } else if is_stair_col && in_floor_y == stair_step + 1 && floor_idx * level_h + level_h < top_y - start_y {
+                    } else if is_stair_col && in_floor_y == stair_step + 1 && floor_idx * level_h + level_h <= top_y - start_y {
                         world.set_block_id(x, y, z, active_stair_id);
+                    } else if is_stair_col {
+                        // Full unobstructed headroom above every stair tread!
+                        world.set_block_id(x, y, z, air_id);
                     } else if is_interior_doorway && !is_stair_col && !is_stair_clear && (in_floor_y == 1 || in_floor_y == 2) {
                         let floor_base_rel = floor_idx * level_h;
                         if floor_base_rel + 2 <= top_y - start_y {
@@ -2417,7 +2427,11 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                 let dx = (x as f64 - cx_f).abs() / half_span_x;
                 let dz = (z as f64 - cz_f).abs() / half_span_z;
                 let raw_rh = ((b.roof_height_m.max(4.4) / scale).round() as i32).clamp(3, 14);
-                let rh = if fw <= 5 && fl <= 5 { raw_rh.min(2) } else { raw_rh };
+                let rh = if fw <= 7 || fl <= 7 || area_m2 < 72.0 {
+                    raw_rh.min(3).max(2)
+                } else {
+                    raw_rh
+                };
 
                 match resolved_roof.as_str() {
                     "gabled" => {
@@ -2540,7 +2554,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             let dome_gold_id = world.intern_block("minecraft:gold_block");
             let dome_shade_id = world.intern_block("minecraft:yellow_terracotta");
             let arch_glass_id = world.intern_block("minecraft:light_blue_stained_glass");
-            let bell_id = world.intern_block("minecraft:lantern");
+            let bell_id = world.intern_block("minecraft:bell");
             let cross_v_id = world.intern_block("minecraft:end_rod[facing=up]");
             let cross_w_id = world.intern_block("minecraft:end_rod[facing=west]");
             let cross_e_id = world.intern_block("minecraft:end_rod[facing=east]");
@@ -2624,19 +2638,21 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         }
                     }
                 }
-                // 2. Stepped cornice collar beneath the golden onion dome
+                // 2. Stepped cornice collar beneath the graceful sculpted golden onion dome
                 let dome_base = (anchor_y + drum_h + 1).min(315);
-                let bulb_h = if r >= 2 { 5 } else { 3 };
+                let bulb_h = if r >= 2 { 6 } else { 4 };
                 for dy in 0..bulb_h {
                     let yy = (dome_base + dy).min(316);
                     let (cur_r, mat): (i32, u16) = match (r, dy) {
                         (2, 0) => (2, drum_trim_id),
                         (2, 1) => (2, dome_gold_id),
-                        (2, 2) => (2, dome_shade_id),
-                        (2, 3) => (1, dome_gold_id),
+                        (2, 2) => (2, dome_gold_id),
+                        (2, 3) => (2, dome_shade_id),
+                        (2, 4) => (1, dome_gold_id),
                         (2, _) => (0, dome_gold_id),
-                        (_, 0) => (1, dome_gold_id),
-                        (_, 1) => (1, dome_shade_id),
+                        (_, 0) => (1, drum_trim_id),
+                        (_, 1) => (1, dome_gold_id),
+                        (_, 2) => (1, dome_shade_id),
                         _ => (0, dome_gold_id),
                     };
                     for dz in -cur_r..=cur_r {
@@ -2648,24 +2664,25 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         }
                     }
                 }
-                // 3. Sleek glowing gilded Orthodox cross (end_rod, NEVER chunky yellow blocks!)
-                let top_d = (dome_base + bulb_h).min(315);
+                // 3. Tall gleaming Orthodox cross (end_rod, slender & iconic!)
+                let top_d = (dome_base + bulb_h).min(314);
                 w.set_block_id(bx, top_d, bz, dome_gold_id);
-                w.set_block_id(bx, (top_d + 1).min(316), bz, cross_v_id);
-                w.set_block_id(bx, (top_d + 2).min(317), bz, cross_v_id);
-                w.set_block_id(bx, (top_d + 3).min(318), bz, cross_v_id);
-                w.set_block_id(bx - 1, (top_d + 2).min(317), bz, cross_w_id);
-                w.set_block_id(bx + 1, (top_d + 2).min(317), bz, cross_e_id);
+                w.set_block_id(bx, (top_d + 1).min(315), bz, cross_v_id);
+                w.set_block_id(bx, (top_d + 2).min(316), bz, cross_v_id);
+                w.set_block_id(bx, (top_d + 3).min(317), bz, cross_v_id);
+                w.set_block_id(bx, (top_d + 4).min(318), bz, cross_v_id);
+                w.set_block_id(bx - 1, (top_d + 3).min(317), bz, cross_w_id);
+                w.set_block_id(bx + 1, (top_d + 3).min(317), bz, cross_e_id);
             };
 
             let sx = cx_f.round() as i32;
             let sz = cz_f.round() as i32;
-            let main_r = if fw >= 11 && fl >= 11 { 2 } else { 1 };
-            let main_drum_h = if main_r >= 2 { 5 } else { 3 };
+            let main_r = if fw >= 10 && fl >= 10 { 2 } else { 1 };
+            let main_drum_h = if main_r >= 2 { 6 } else { 4 };
             build_cupola(world, sx, sz, main_r, main_drum_h);
 
             // 4 side cupolas strictly inside the footprint (classic Russian five-dome temple!)
-            if area_m2 >= 240.0 && fw >= 15 && fl >= 15 {
+            if area_m2 >= 190.0 && fw >= 13 && fl >= 13 {
                 let off = 4;
                 for (ox, oz) in [(-off, -off), (off, -off), (-off, off), (off, off)] {
                     let qx = sx + ox;
@@ -2729,16 +2746,16 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                             }
                         }
                     }
-                    // Graceful copper tent spire + golden bulb + sleek end_rod cross atop the bell tower!
-                    let spire_base = (bt_base + bt_h + 1).min(313);
-                    for sdy in 0..5 {
+                    // Graceful steep copper tent spire + gleaming golden onion finial + tall glowing Orthodox cross!
+                    let spire_base = (bt_base + bt_h + 1).min(312);
+                    for sdy in 0..7 {
                         let yy = (spire_base + sdy).min(316);
                         let sr: i32 = match sdy {
-                            0 => 2,
-                            1 | 2 => 1,
+                            0 | 1 => 2,
+                            2 | 3 => 1,
                             _ => 0,
                         };
-                        let smat = if sdy >= 3 { dome_gold_id } else { church_roof_id };
+                        let smat = if sdy >= 5 { dome_gold_id } else if sdy == 0 { drum_trim_id } else { church_roof_id };
                         for dz in -sr..=sr {
                             for dx in -sr..=sr {
                                 if sr >= 2 && dx.abs() == sr && dz.abs() == sr {
@@ -2748,12 +2765,13 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                             }
                         }
                     }
-                    let ctop = (spire_base + 5).min(316);
+                    let ctop = (spire_base + 7).min(315);
                     world.set_block_id(btx, ctop, btz, cross_v_id);
-                    world.set_block_id(btx, (ctop + 1).min(317), btz, cross_v_id);
-                    world.set_block_id(btx, (ctop + 2).min(318), btz, cross_v_id);
-                    world.set_block_id(btx - 1, (ctop + 1).min(317), btz, cross_w_id);
-                    world.set_block_id(btx + 1, (ctop + 1).min(317), btz, cross_e_id);
+                    world.set_block_id(btx, (ctop + 1).min(316), btz, cross_v_id);
+                    world.set_block_id(btx, (ctop + 2).min(317), btz, cross_v_id);
+                    world.set_block_id(btx, (ctop + 3).min(318), btz, cross_v_id);
+                    world.set_block_id(btx - 1, (ctop + 2).min(317), btz, cross_w_id);
+                    world.set_block_id(btx + 1, (ctop + 2).min(317), btz, cross_e_id);
                 }
             }
         }
@@ -2859,7 +2877,6 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     (t, s)
                 };
 
-                let mut frame_spot: Option<(i32, i32, i32)> = None;
                 if !frame_title.is_empty() || !frame_sub.is_empty() {
                     let mc_facing: u8 = match sfacing {
                         "north" => 2,
@@ -2897,7 +2914,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                             continue;
                         }
                         if world.get_block_id(fx, fy, fz) == 0 {
-                            world.add_item_frame(crate::world::ItemFrameEntity {
+                            if world.add_item_frame(crate::world::ItemFrameEntity {
                                 x: fx,
                                 y: fy,
                                 z: fz,
@@ -2905,53 +2922,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                                 kind: frame_kind.to_string(),
                                 title: frame_title.clone(),
                                 subtitle: frame_sub.clone(),
-                            });
-                            frame_spot = Some((fx, fy, fz));
-                            break;
-                        }
-                    }
-                }
-
-                // 2) Place complementary oak wall sign on the opposite side of the door (labels Подъезд №1 on apartments!)
-                if door_pos.is_some() {
-                    let sign_candidates = [(-1i32, start_y + 2), (1i32, start_y + 2), (-2i32, start_y + 2), (2i32, start_y + 2)];
-                    for (k, sy_pos) in sign_candidates {
-                        let lx = dx + k * snz;
-                        let lz = dz - k * snx;
-                        let sx_pos = lx + snx;
-                        let sz_pos = lz + snz;
-                        if Some((lx, lz)) == second_door_pos
-                            || Some((lx, lz)) == door_pos
-                            || frame_spot == Some((sx_pos, sy_pos, sz_pos))
-                        {
-                            continue;
-                        }
-                        if is_in(lx, lz) && world.in_bounds(sx_pos, sy_pos, sz_pos) && world.get_block_id(sx_pos, sy_pos, sz_pos) == 0 {
-                            let line1 = if podjezd_frame.is_some() {
-                                "Подъезд 1".to_string()
-                            } else {
-                                matched_name
-                                    .as_deref()
-                                    .map(|s| truncate_sign(s, 15))
-                                    .unwrap_or_default()
-                            };
-                            let line2 = matched_cat
-                                .as_deref()
-                                .map(poi_category_ru)
-                                .unwrap_or("")
-                                .to_string();
-                            let line3 = matched_street
-                                .as_deref()
-                                .map(format_street_sign)
-                                .unwrap_or_default();
-                            let line4 = matched_num
-                                .as_deref()
-                                .map(|n| truncate_sign(&format!("д. {n}"), 15))
-                                .unwrap_or_default();
-
-                            let sign_state = format!("minecraft:oak_wall_sign[facing={sfacing}]");
-                            world.set_block(sx_pos, sy_pos, sz_pos, &sign_state);
-                            if world.add_sign(sx_pos, sy_pos, sz_pos, [line1, line2, line3, line4]) {
+                            }) {
                                 signs_placed += 1;
                             }
                             break;
