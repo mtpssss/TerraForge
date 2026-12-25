@@ -132,7 +132,7 @@ fn run(config_path: &Path) -> Result<(), String> {
         .connect_timeout(Duration::from_secs(8))
         .tcp_nodelay(true)
         .pool_max_idle_per_host(4)
-        .user_agent("TerraForge-Obsidian/1.7.4 (Minecraft Real World Generator)")
+        .user_agent("TerraForge-Obsidian/1.8.0 (Minecraft Real World Generator)")
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -313,8 +313,16 @@ fn run(config_path: &Path) -> Result<(), String> {
         );
     }
 
-    emit_progress("buildings", 80.0, "Extruding buildings, windows, doors, roofs, interiors & OSM signs...");
-    let signs_placed = builders::buildings::build_buildings(&mut world, &final_osm, &cfg);
+    emit_progress(
+        "buildings",
+        80.0,
+        if cfg.generation_mode == "full" {
+            "Extruding buildings (FULL mode: open-data floors, podjezd, classrooms, stairs & plaques)..."
+        } else {
+            "Extruding buildings (STANDARD fast mode)..."
+        },
+    );
+    let signs_placed = builders::buildings::build_buildings(&mut world, &final_osm, sat_grid.as_deref(), &cfg);
 
     emit_progress("vegetation", 86.0, "Planting OSM trees, custom canopies, forests & flora...");
     builders::vegetation::build_vegetation(&mut world, &final_osm, sat_grid.as_deref(), &cfg);

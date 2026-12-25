@@ -1119,10 +1119,16 @@ fn format_street_sign(s: &str) -> String {
     truncate_sign(&format_street_full(s), 15)
 }
 
-pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig) -> usize {
+pub fn build_buildings(
+    world: &mut VoxelWorld,
+    osm: &OsmData,
+    satellite: Option<&[[u8; 3]]>,
+    cfg: &GenerationConfig,
+) -> usize {
     if !cfg.buildings.enabled {
         return 0;
     }
+    let is_full_mode = cfg.generation_mode != "standard";
     let mut signs_placed = 0usize;
     // Track placed doors (x, y_lower, z, dx, dz, fallback_wall_id) to guarantee ZERO doors face into walls
     // even when real OSM buildings or building:part volumes touch/overlap!
@@ -1130,9 +1136,12 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
 
     let scale = cfg.scale_meters_per_block.max(0.25);
     let ac_id = world.intern_block("minecraft:polished_andesite");
-    let skylight_id = world.intern_block("minecraft:glass");
     let lantern_id = world.intern_block("minecraft:lantern");
     let sea_lantern_id = world.intern_block("minecraft:sea_lantern");
+    let chalkboard_id = world.intern_block("minecraft:green_concrete");
+    let school_desk_top_id = world.intern_block("minecraft:spruce_planks");
+    let school_corridor_tile_a = world.intern_block("minecraft:smooth_stone");
+    let school_corridor_tile_b = world.intern_block("minecraft:light_gray_concrete");
     let terrace_deck_id = world.intern_block("minecraft:oak_planks");
     let terrace_rail_id = world.intern_block("minecraft:oak_fence");
     let air_id = 0u16;
@@ -1434,6 +1443,46 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
             } else {
                 type_est
             }
+        };
+        // In FULL mode, estimate extra height from real satellite shadow cast north/northwest of untagged buildings!
+        let height_m = if is_full_mode && b.height_m <= 0.5 && b.levels == 0 && b.flats == 0 {
+            if let Some(sat) = satellite {
+                let mut max_shadow_px = 0i32;
+                let w_s = world.width as i32;
+                let l_s = world.length as i32;
+                for (dx_dir, dz_dir) in [(0i32, -1i32), (-1, -1), (1, -1)] {
+                    let sx_start = ((x0 + x1) / 2).clamp(0, w_s - 1);
+                    let sz_start = z0.clamp(0, l_s - 1);
+                    let mut run = 0i32;
+                    for step in 1..=22i32 {
+                        let px = sx_start + dx_dir * step;
+                        let pz = sz_start + dz_dir * step;
+                        if px < 0 || pz < 0 || px >= w_s || pz >= l_s {
+                            break;
+                        }
+                        let [r, g, bl] = sat[pz as usize * world.width + px as usize];
+                        let lum = 0.299 * r as f64 + 0.587 * g as f64 + 0.114 * bl as f64;
+                        if lum < 76.0 {
+                            run += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if run > max_shadow_px {
+                        max_shadow_px = run;
+                    }
+                }
+                let shadow_m = max_shadow_px as f64 * scale * 1.15;
+                if shadow_m > height_m && shadow_m <= 60.0 && max_shadow_px >= 3 {
+                    (height_m * 0.45 + shadow_m * 0.55).max(height_m)
+                } else {
+                    height_m
+                }
+            } else {
+                height_m
+            }
+        } else {
+            height_m
         };
 
         let kit = select_kit(&cfg.buildings.preset, b, area_m2, height_m, mid_lat, mid_lon);
@@ -1944,6 +1993,17 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
         };
 
         let name_lower = matched_name.as_deref().unwrap_or("").to_lowercase();
+        let is_school = matches!(
+            effective_btype,
+            "school" | "kindergarten" | "college" | "university"
+        ) || matches!(
+            matched_cat.as_deref(),
+            Some("school" | "kindergarten" | "college" | "university")
+        ) || name_lower.contains("школ")
+            || name_lower.contains("гимназ")
+            || name_lower.contains("лице")
+            || name_lower.contains("колледж")
+            || name_lower.contains("техникум");
         let is_church = matches!(
             b.building_type.as_str(),
             "church" | "cathedral" | "chapel"
@@ -2164,7 +2224,9 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         continue;
                     }
 
-                    // 7. Window Glazing Module
+                    // 7. Window Glazing Module (NO windows on the last/top floor so windows NEVER open onto empty roof space!)
+                    let total_floors_bldg = (wall_h / level_h.max(1)).max(1);
+                    let is_top_floor = total_floors_bldg >= 2 && floor_idx >= total_floors_bldg - 1;
                     let in_window_row = if level_h >= 4 {
                         in_floor_y >= 1 && in_floor_y <= (level_h - 2)
                     } else {
@@ -2173,6 +2235,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     let ground_storefront = is_retail && floor_idx == 0 && !is_corner && in_floor_y >= 1;
                     let use_glass = cfg.buildings.windows
                         && !is_windowless
+                        && !is_top_floor
                         && rel_y >= 1
                         && rel_y < wall_h - 1
                         && ((is_win_col && in_window_row) || ground_storefront);
@@ -2230,12 +2293,13 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         fl_y += level_h;
                     }
                 }
-            } else if cfg.buildings.interiors {
-                // Functional DOOR-ANCHORED ПОДЪЕЗД (vestibule -> tiled lobby -> mailboxes -> elevator -> oriented stairwell -> apartment doors!)
+            } else if cfg.buildings.interiors && is_full_mode {
+                // Functional SCHOOL layout (central corridor + classrooms with green chalkboards & desk rows!)
+                // OR DOOR-ANCHORED ПОДЪЕЗД + apartments/rooms (ZERO beds, ZERO vertical shaft pits!)
                 let rx = x - x0;
                 let rz = z - z0;
-                let room_span = 6;
-                let is_apartment_bldg = podjezd_frame.is_some();
+                let room_span = if is_school { 7 } else { 6 };
+                let is_apartment_bldg = !is_school && podjezd_frame.is_some();
 
                 // Protect column immediately behind exterior door(s) so partitions never block entry
                 let near_ext_door = [door_pos, second_door_pos].into_iter().flatten().any(|(dx, dz)| {
@@ -2385,11 +2449,26 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                     let in_floor_y = rel_y % level_h;
 
                     if rel_y == 0 || in_floor_y == 0 {
-                        // ALWAYS keep the ENTIRE stairwell shaft open on upper floors (including step 0 so you never hit your head!)
-                        if (is_stair_col || is_stair_clear) && floor_idx > 0 && !is_stair_clear {
+                        // Safe staircase opening (only open directly above rising steps; solid landing everywhere else!)
+                        if is_stair_col && floor_idx > 0 {
                             world.set_block_id(x, y, z, air_id);
-                        } else if is_pod_elevator_shaft && floor_idx > 0 {
-                            world.set_block_id(x, y, z, air_id);
+                        } else if is_pod_elevator_shaft {
+                            // Solid safe elevator cab floor at EVERY level (ZERO lethal death pits!)
+                            world.set_block_id(x, y, z, plinth_id);
+                        } else if is_school {
+                            let along_x = fw >= fl;
+                            let corr_mid = if along_x { fl as i32 / 2 } else { fw as i32 / 2 };
+                            let perp = if along_x { rz } else { rx };
+                            if (perp - corr_mid).abs() <= 1 {
+                                world.set_block_id(
+                                    x,
+                                    y,
+                                    z,
+                                    if (x + z) % 2 == 0 { school_corridor_tile_a } else { school_corridor_tile_b },
+                                );
+                            } else {
+                                world.set_block_id(x, y, z, floor_id);
+                            }
                         } else if is_podjezd_zone || is_podjezd_wall {
                             // Classic checkered stone/smooth-stone подъезд landing tile!
                             let tile = if (x + z) % 2 == 0 { plinth_id } else { lobby_tile_alt_id };
@@ -2401,7 +2480,11 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                             world.set_block_id(x, y, z, floor_id);
                         }
                     } else if is_pod_elevator_shaft {
-                        world.set_block_id(x, y, z, air_id);
+                        if in_floor_y == level_h - 1 && cfg.buildings.interior_lighting && !cfg.post_war.enabled {
+                            world.set_block_id(x, y, z, light_id);
+                        } else {
+                            world.set_block_id(x, y, z, air_id);
+                        }
                     } else if is_pod_elevator_wall {
                         world.set_block_id(x, y, z, elevator_frame_id);
                     } else if is_pod_elevator_door && (in_floor_y == 1 || in_floor_y == 2) {
@@ -2414,10 +2497,17 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                         }
                     } else if is_pod_elevator_door && in_floor_y >= 3 {
                         world.set_block_id(x, y, z, elevator_frame_id);
-                    } else if is_stair_col && in_floor_y == stair_step + 1 && floor_idx * level_h + level_h <= top_y - start_y {
-                        world.set_block_id(x, y, z, active_stair_id);
+                    } else if is_stair_col && floor_idx * level_h + level_h <= top_y - start_y {
+                        // Solid masonry riser directly beneath every stair tread (NO hollow floating stairs!)
+                        if in_floor_y == stair_step + 1 {
+                            world.set_block_id(x, y, z, active_stair_id);
+                        } else if in_floor_y < stair_step + 1 {
+                            world.set_block_id(x, y, z, plinth_id);
+                        } else {
+                            world.set_block_id(x, y, z, air_id);
+                        }
                     } else if is_stair_col {
-                        // Full unobstructed headroom above every stair tread!
+                        // Top landing floor stays unobstructed
                         world.set_block_id(x, y, z, air_id);
                     } else if is_interior_doorway && !is_stair_col && !is_stair_clear && (in_floor_y == 1 || in_floor_y == 2) {
                         let floor_base_rel = floor_idx * level_h;
@@ -2512,6 +2602,48 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                                 world.set_block_id(x, y, z, air_id);
                             }
                         }
+                    } else if is_school && !near_ext_door && !is_stair_col && !is_stair_clear {
+                        // School central corridor + classrooms with green chalkboard, teacher desk & student desk rows!
+                        let along_x = fw >= fl;
+                        let corr_mid = if along_x { fl as i32 / 2 } else { fw as i32 / 2 };
+                        let perp = if along_x { rz } else { rx };
+                        let par = if along_x { rx } else { rz };
+                        let in_corr = (perp - corr_mid).abs() <= 1;
+                        let is_corr_wall = (perp - corr_mid).abs() == 2;
+                        let is_class_div = !in_corr && (par % room_span == 0) && par > 2 && par < (if along_x { fw } else { fl } as i32 - 3);
+                        let is_class_door = is_corr_wall && (par % room_span == 3);
+                        let cls_local_p = par.rem_euclid(room_span);
+                        let cls_local_perp = ((perp - corr_mid).abs() - 3).max(0);
+
+                        if is_class_door && (in_floor_y == 1 || in_floor_y == 2) && floor_idx * level_h + 2 <= top_y - start_y {
+                            let half = if in_floor_y == 1 { "lower" } else { "upper" };
+                            let df = if along_x { "south" } else { "east" };
+                            world.set_block(x, y, z, &format!("minecraft:oak_door[facing={df},half={half},hinge=left]"));
+                        } else if is_corr_wall || is_class_div {
+                            if cls_local_p == 1 && !in_corr && cls_local_perp >= 1 && cls_local_perp <= 3 && in_floor_y == 2 && is_class_div {
+                                world.set_block_id(x, y, z, chalkboard_id);
+                            } else {
+                                world.set_block_id(x, y, z, wall_accent_id);
+                            }
+                        } else if in_corr {
+                            if cfg.buildings.interior_lighting && !cfg.post_war.enabled && in_floor_y == level_h - 1 && par % 4 == 2 && perp == corr_mid {
+                                world.set_block_id(x, y, z, sea_lantern_id);
+                            } else {
+                                world.set_block_id(x, y, z, air_id);
+                            }
+                        } else if in_floor_y == 1 && cls_local_p == 1 && cls_local_perp == 2 {
+                            world.set_block_id(x, y, z, school_desk_top_id); // teacher's desk
+                        } else if in_floor_y == 1 && (cls_local_p == 3 || cls_local_p == 5) && (cls_local_perp == 1 || cls_local_perp == 3) {
+                            world.set_block_id(x, y, z, table_id); // student desk legs
+                        } else if in_floor_y == 2 && (cls_local_p == 3 || cls_local_p == 5) && (cls_local_perp == 1 || cls_local_perp == 3) {
+                            world.set_block_id(x, y, z, table_top_id); // student desk top
+                        } else if in_floor_y == 1 && cls_local_p == room_span - 1 && cls_local_perp == 1 {
+                            world.set_block_id(x, y, z, bookshelf_id);
+                        } else if cfg.buildings.interior_lighting && !cfg.post_war.enabled && in_floor_y == level_h - 1 && cls_local_p == 3 && cls_local_perp == 2 {
+                            world.set_block_id(x, y, z, sea_lantern_id);
+                        } else {
+                            world.set_block_id(x, y, z, air_id);
+                        }
                     } else if in_floor_y == 1 && !is_partition && !is_stair_col && !is_stair_clear && !is_interior_doorway && !near_ext_door && !near_int_door {
                         if rlx == 1 && rlz == 1 {
                             let furn = match (room_id + floor_idx).rem_euclid(4) {
@@ -2526,10 +2658,6 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                             world.set_block_id(x, y, z, table_id);
                         } else if rlx == 2 && rlz == 3 && !is_retail {
                             world.set_block_id(x, y, z, carpet_id);
-                        } else if rlx == 4 && rlz == 1 && !is_retail && (is_apartment_bldg || (floor_idx > 0 && room_id % 2 == 0)) {
-                            world.set_block(x, y, z, "minecraft:white_bed[facing=north,part=head]");
-                        } else if rlx == 4 && rlz == 2 && !is_retail && (is_apartment_bldg || (floor_idx > 0 && room_id % 2 == 0)) {
-                            world.set_block(x, y, z, "minecraft:white_bed[facing=north,part=foot]");
                         } else {
                             world.set_block_id(x, y, z, air_id);
                         }
@@ -2661,8 +2789,6 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
                                 }
                             } else if (x - x0) % 9 >= 4 && (x - x0) % 9 <= 5 && (z - z0) % 9 >= 4 && (z - z0) % 9 <= 5 && fw > 12 && fl > 12 {
                                 world.set_block_id(x, roof_y + 1, z, ac_id);
-                            } else if hash2d(x / 3, z / 3, b.id) % 29 == 0 && (x - x0) > 2 && (x1 - x) > 2 && (z - z0) > 2 && (z1 - z) > 2 {
-                                world.set_block_id(x, roof_y, z, skylight_id);
                             }
                         }
                     }
@@ -2904,7 +3030,7 @@ pub fn build_buildings(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationCo
 
         // Rooftop stairwell exit bulkhead (`будка выхода на крышу`) on buildings taller than 4 floors!
         let est_floors_built = wall_h / level_h.max(1);
-        if est_floors_built >= 5 && resolved_roof == "flat" && !is_church && !is_windowless {
+        if is_full_mode && est_floors_built >= 5 && resolved_roof == "flat" && !is_church && !is_windowless {
             if let Some((pdx, pdz, ix, iz, tx, tz, pod_depth, pod_half, sf, _)) = podjezd_frame {
                 let stair_lat = if pod_half >= 2 { -2 } else { -1 };
                 let roof_y = top_y + 1;

@@ -94,6 +94,38 @@ pub fn apply_post_war_mode(world: &mut VoxelWorld, osm: &OsmData, cfg: &Generati
     let w = world.width as i32;
     let l = world.length as i32;
 
+    // 0. FULL BLACKOUT: extinguish ALL artificial lights across the entire world (streetlamps, room lights, shops, parks)!
+    let dark_ceiling_id = world.intern_block("minecraft:deepslate");
+    for z in 0..l {
+        for x in 0..w {
+            if !world.is_clipped_in(x, z) {
+                continue;
+            }
+            let sy = world.get_surface_y(x, z);
+            let (top_y, _) = world.highest_solid_y(x, z);
+            let hi = top_y.max(sy + 8).min(318);
+            for y in sy..=hi {
+                let bid = world.get_block_id(x, y, z);
+                if bid == 0 {
+                    continue;
+                }
+                let raw = world.block_name(bid);
+                let base = raw.split('[').next().unwrap_or(raw);
+                match base {
+                    "minecraft:lantern" | "minecraft:soul_lantern" | "minecraft:torch" | "minecraft:wall_torch" => {
+                        world.set_block_id(x, y, z, air_id);
+                    }
+                    "minecraft:sea_lantern" | "minecraft:glowstone" | "minecraft:ochre_froglight"
+                    | "minecraft:pearlescent_froglight" | "minecraft:verdant_froglight"
+                    | "minecraft:redstone_lamp" | "minecraft:shroomlight" => {
+                        world.set_block_id(x, y, z, dark_ceiling_id);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     // 1. Damage, breach, scorch, collapse & ignite buildings!
     for b in &osm.buildings {
         let bh = hash2d(b.id as i32, (b.id >> 16) as i32, seed);

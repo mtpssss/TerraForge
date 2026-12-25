@@ -223,6 +223,7 @@ export const DEFAULT_CONFIG: GenerationConfig = {
   },
   mc_version: '1.21.4',
   scale_meters_per_block: 1.5,
+  generation_mode: 'full',
   offline_mode: false,
   seed: 2026042,
 

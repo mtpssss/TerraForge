@@ -396,23 +396,23 @@ fn fetch_overpass_value(client: &Client, bbox: &BoundingBox) -> Result<Value, St
         Err(e) => e,
     };
 
-    // Spatial 2x2 split fallback for large areas when single-bbox queries time out
+    // Adaptive 2-level spatial split fallback for HUGE maps (2x2, and if a quad still times out, 2x2 inside it!)
     let lat_span = (bbox.north - bbox.south).abs();
     let lon_span = (bbox.east - bbox.west).abs();
     if lat_span > 0.015 || lon_span > 0.025 {
         let mid_lat = (bbox.south + bbox.north) * 0.5;
         let mid_lon = (bbox.west + bbox.east) * 0.5;
-        let quads = [
-            (bbox.south, bbox.west, mid_lat, mid_lon),
-            (bbox.south, mid_lon, mid_lat, bbox.east),
-            (mid_lat, bbox.west, bbox.north, mid_lon),
-            (mid_lat, mid_lon, bbox.north, bbox.east),
+        let mut stack: Vec<(f64, f64, f64, f64, u8)> = vec![
+            (bbox.south, bbox.west, mid_lat, mid_lon, 1),
+            (bbox.south, mid_lon, mid_lat, bbox.east, 1),
+            (mid_lat, bbox.west, bbox.north, mid_lon, 1),
+            (mid_lat, mid_lon, bbox.north, bbox.east, 1),
         ];
         let mut seen = std::collections::HashSet::<(String, u64)>::new();
         let mut merged = Vec::new();
         let mut got_any = false;
         let mut last_err = String::new();
-        for (qs, qw, qn, qe) in quads {
+        while let Some((qs, qw, qn, qe, depth)) = stack.pop() {
             let qq = build_core_query(qs, qw, qn, qe);
             match try_fetch_overpass(client, &qq) {
                 Ok(v) => {
@@ -429,13 +429,21 @@ fn fetch_overpass_value(client: &Client, bbox: &BoundingBox) -> Result<Value, St
                 }
                 Err(e) => {
                     last_err = e;
+                    if depth < 2 && ((qn - qs).abs() > 0.012 || (qe - qw).abs() > 0.018) {
+                        let ml = (qs + qn) * 0.5;
+                        let mn = (qw + qe) * 0.5;
+                        stack.push((qs, qw, ml, mn, depth + 1));
+                        stack.push((qs, mn, ml, qe, depth + 1));
+                        stack.push((ml, qw, qn, mn, depth + 1));
+                        stack.push((ml, mn, qn, qe, depth + 1));
+                    }
                 }
             }
         }
         if got_any {
             return Ok(serde_json::json!({ "elements": merged }));
         }
-        return Err(format!("2x2 split failed: {last_err}"));
+        return Err(format!("Adaptive split failed: {last_err}"));
     }
 
     Err(format!("full: [{full_err}]; core: [{core_err}]"))

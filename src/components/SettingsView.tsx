@@ -133,6 +133,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="h-full flex flex-col gap-4 overflow-hidden">
+      {/* Generation Mode selector: Standard (fast) vs Full (open-data floors, full interiors, stairs, classrooms) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl glass">
+        <div className="min-w-0">
+          <div className="text-[12px] font-semibold text-ink-primary">
+            Режим генерации мира
+          </div>
+          <div className="text-[11px] text-ink-muted">
+            {config.generation_mode === 'full'
+              ? 'Полная: реальные этажи по открытым данным/теням, подъезды, классы в школах, безопасные лестницы и выход на крышу'
+              : 'Обычная: быстрая генерация оболочек зданий, дорог и рельефа (отлично подходит для очень больших карт)'}
+          </div>
+        </div>
+        <div className="flex items-center gap-1 p-1 rounded-xl bg-tertiary/60 border border-[var(--color-border-primary)] shrink-0">
+          {(
+            [
+              { id: 'standard', label: 'Обычная' },
+              { id: 'full', label: 'Полная' },
+            ] as const
+          ).map((m) => {
+            const active = (config.generation_mode ?? 'full') === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => update('generation_mode', m.id)}
+                className={`h-7 px-3 rounded-lg text-[12px] font-medium transition-colors ${
+                  active
+                    ? 'bg-accent text-ink-inverse shadow-sm'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                {m.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Shared-layout category pill bar */}
       <div className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl glass w-fit">
         {SECTIONS.map((s) => {

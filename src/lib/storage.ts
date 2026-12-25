@@ -51,6 +51,7 @@ function mergeConfig(saved?: Partial<GenerationConfig>): GenerationConfig {
       ...DEFAULT_CONFIG.post_war,
       ...(saved.post_war || {}),
     },
+    generation_mode: saved.generation_mode === 'standard' ? 'standard' : 'full',
   };
 }
 

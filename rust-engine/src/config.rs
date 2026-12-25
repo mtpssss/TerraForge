@@ -17,6 +17,8 @@ pub struct GenerationConfig {
     pub clip_polygon: Option<Vec<[f64; 2]>>, // optional [[lat, lon], ...] exact cutout shape
     pub mc_version: String,        // "1.18.2" .. "1.21.5"
     pub scale_meters_per_block: f64, // e.g., 1.0 = 1:1 true scale, 2.0 = 1:2, 0.5 = 2x detail
+    #[serde(default = "default_gen_mode")]
+    pub generation_mode: String,   // "standard" (fast) | "full" (complete interiors, stairs, open-data floor estimation)
     pub offline_mode: bool,
     pub seed: u64,
 
@@ -100,6 +102,7 @@ pub struct BlockPaletteSettings {
     pub excluded_blocks: Vec<String>, // blocks excluded by user (smartly remapped to fallbacks)
 }
 
+fn default_gen_mode() -> String { "full".to_string() }
 fn default_auto() -> String { "auto".to_string() }
 fn default_window_block() -> String { "minecraft:light_gray_stained_glass".to_string() }
 fn default_road_block() -> String { "minecraft:gray_concrete".to_string() }

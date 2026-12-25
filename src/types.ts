@@ -70,6 +70,7 @@ export interface GenerationConfig {
   clip_polygon?: [number, number][] | null;
   mc_version: McVersion;
   scale_meters_per_block: number;
+  generation_mode: 'standard' | 'full';
   offline_mode: boolean;
   seed: number;
 
