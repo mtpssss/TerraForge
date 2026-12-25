@@ -1267,7 +1267,9 @@ pub fn build_buildings(
             continue;
         }
         elevs.sort_unstable();
-        let base_y = elevs[elevs.len() / 2];
+        // Use 75th-percentile elevation so sloped hills NEVER bury the ground floor of 1-story houses
+        // (solid foundations fill cleanly underneath on the downhill side!).
+        let base_y = elevs[(elevs.len() * 3) / 4];
 
         let area_m2 = polygon_area_blocks(&b.polygon) * scale * scale;
 
@@ -1408,7 +1410,10 @@ pub fn build_buildings(
         let span_z_m = ((max_z - min_z) * scale).max(1.0);
         let aspect = span_x_m.max(span_z_m) / span_x_m.min(span_z_m);
 
-        let height_m = if b.height_m > 0.5 {
+        let is_canopy_like = matches!(b.building_type.as_str(), "roof" | "carport" | "greenhouse" | "kiosk");
+        let valid_osm_height = b.height_m >= if is_canopy_like { 2.0 } else { 2.6 }
+            && (b.levels == 0 || b.height_m >= b.levels as f64 * 2.1);
+        let height_m = if valid_osm_height {
             b.height_m
         } else if b.levels > 0 {
             b.levels as f64 * floor_h_m + b.roof_levels as f64 * 2.6
@@ -1592,7 +1597,7 @@ pub fn build_buildings(
         // Gently preserve realistic vertical story height on 1:2..1:6 maps so 5-9 floor buildings
         // don't get crushed down to 2 floors!
         let bldg_vert_div = if scale > 1.25 {
-            scale.powf(0.68)
+            scale.powf(0.62)
         } else {
             scale
         };
@@ -1974,13 +1979,19 @@ pub fn build_buildings(
                 let coz = cand_z + dnz;
                 let cix = cand_x - dnx;
                 let ciz = cand_z - dnz;
-                if is_straight_wall(cand_x, cand_z, dnx, dnz)
+                let cand_same_face = is_straight_wall(cand_x, cand_z, dnx, dnz);
+                let cand_is_corner = (!is_in(cand_x - 1, cand_z) || !is_in(cand_x + 1, cand_z))
+                    && (!is_in(cand_x, cand_z - 1) || !is_in(cand_x, cand_z + 1));
+                let primary_is_corner = (ow || oe) && (on || os);
+                if cand_same_face
+                    && !cand_is_corner
+                    && !primary_is_corner
                     && is_straight_wall(cand_x + tx, cand_z + tz, dnx, dnz)
                     && is_straight_wall(dx - tx, dz - tz, dnx, dnz)
                     && is_in(cix, ciz)
                     && world.in_bounds_xz(cox, coz)
-                    && world.get_block_id(cox, start_y + 1, coz) == 0
-                    && world.get_block_id(cox, start_y + 2, coz) == 0
+                    && is_passable_flora(world, cox, start_y + 1, coz)
+                    && is_passable_flora(world, cox, start_y + 2, coz)
                     && !(ow && oe)
                 {
                     Some((cand_x, cand_z))
@@ -2041,10 +2052,13 @@ pub fn build_buildings(
                             break;
                         }
                     }
-                    if avail_depth < 4 {
+                    // Require full clear depth so straight stairs ALWAYS reach the upper floor landing cleanly!
+                    let stair_start_d = 2;
+                    let stair_steps = (level_h - 1).max(3);
+                    if avail_depth < stair_start_d + stair_steps {
                         return None;
                     }
-                    let pod_depth = avail_depth.min(level_h + 3);
+                    let pod_depth = avail_depth.min(stair_start_d + stair_steps + 1);
                     // Check available lateral half-width around the door axis
                     let mut left_w = 0i32;
                     let mut right_w = 0i32;
@@ -2080,6 +2094,47 @@ pub fn build_buildings(
             .map(|(_, _, _, _, _, _, _, _, sf, _)| world.intern_block(&format!("minecraft:stone_brick_stairs[facing={sf}]")))
             .unwrap_or_else(|| world.intern_block("minecraft:stone_brick_stairs[facing=south]"));
         let fallback_stair_id = world.intern_block("minecraft:oak_stairs[facing=south]");
+
+        // Compute rooftop exit availability BEFORE the column loop so the top floor ALWAYS builds its final stair flight!
+        let est_floors_built = wall_h / level_h.max(1);
+        let has_rooftop_exit = is_full_mode
+            && est_floors_built >= 5
+            && resolved_roof == "flat"
+            && !is_church
+            && !is_windowless
+            && podjezd_frame
+                .map(|(pdx, pdz, ix, iz, tx, tz, pod_depth, pod_half, _, _)| {
+                    let stair_lat = if pod_half >= 2 { -2 } else { -1 };
+                    let stair_start_d = 2;
+                    let stair_steps = (level_h - 1).max(3);
+                    let head_d = (stair_start_d + stair_steps).min(pod_depth);
+                    let hx = pdx + ix * head_d + tx * stair_lat;
+                    let hz = pdz + iz * head_d + tz * stair_lat;
+                    let door_x = hx + tx;
+                    let door_z = hz + tz;
+                    is_in(hx, hz) && is_in(door_x, door_z) && (top_y + 1) + 4 <= 316
+                })
+                .unwrap_or(false);
+
+        // Precompute exact cell(s) directly behind exterior doors (never side-flanks!) so partitions never punch holes beside doors!
+        let mut ext_door_inner_cells: Vec<(i32, i32)> = Vec::new();
+        for dpos in [door_pos, second_door_pos]
+            .into_iter()
+            .flatten()
+            .chain(extra_door_positions.iter().copied())
+        {
+            let (dx, dz) = dpos;
+            let (dnx, dnz) = if !is_in(dx, dz + 1) {
+                (0, 1)
+            } else if !is_in(dx, dz - 1) {
+                (0, -1)
+            } else if !is_in(dx + 1, dz) {
+                (1, 0)
+            } else {
+                (-1, 0)
+            };
+            ext_door_inner_cells.push((dx - dnx, dz - dnz));
+        }
 
         // Assemble each column from modular facade/roof/interior/detail pieces
         for &(x, z) in &footprint {
@@ -2122,10 +2177,29 @@ pub fn build_buildings(
                 // Intermediate bay divider pilaster ONLY on larger facades (never zebra-stripe tiny wooden cottages!)
                 let is_bay_rib = modular && !is_small_house && !is_corner && !is_windowless && (coord_along.rem_euclid(win_step * 2) == 0);
                 let is_win_col = !is_corner && !is_bay_rib && (coord_along.rem_euclid(win_step) == 1);
-                let is_door_col = door_pos == Some((x, z))
-                    || second_door_pos == Some((x, z))
-                    || extra_door_positions.contains(&(x, z));
-                let door_hinge = if second_door_pos == Some((x, z)) { "right" } else { "left" };
+                let is_door_col = !is_corner
+                    && (door_pos == Some((x, z))
+                        || second_door_pos == Some((x, z))
+                        || extra_door_positions.contains(&(x, z)));
+                // Enforce solid 1-block wall jambs immediately flanking EVERY exterior door (zero glass gaps touching door frame!)
+                let is_door_jamb = !is_door_col
+                    && [door_pos, second_door_pos]
+                        .into_iter()
+                        .flatten()
+                        .chain(extra_door_positions.iter().copied())
+                        .any(|(dx, dz)| (x - dx).abs() + (z - dz).abs() == 1);
+                // Minecraft Java Edition double-door hinge orientation so handles ALWAYS meet in the middle!
+                let door_hinge = if second_door_pos.is_some() && (door_pos == Some((x, z)) || second_door_pos == Some((x, z))) {
+                    let is_second = second_door_pos == Some((x, z));
+                    match (facing, is_second) {
+                        ("north", false) | ("east", false) => "left",
+                        ("north", true) | ("east", true) => "right",
+                        ("south", false) | ("west", false) => "right",
+                        _ => "left",
+                    }
+                } else {
+                    "left"
+                };
 
                 for y in start_y..=top_y {
                     let rel_y = y - start_y;
@@ -2166,6 +2240,12 @@ pub fn build_buildings(
                                 set_if_air(world, x + nx + nz, start_y + 4, z + nz - nx, lantern_id);
                             }
                         }
+                        continue;
+                    }
+
+                    // Solid door header lintel directly above door & solid flanking wall jambs (NO gaps or glass touching door edges!)
+                    if !is_corner && ((is_door_col && rel_y == 3) || (is_door_jamb && rel_y >= 1 && rel_y <= 3)) {
+                        world.set_block_id(x, y, z, if is_door_col { cornice_id } else { wall_id });
                         continue;
                     }
 
@@ -2232,10 +2312,11 @@ pub fn build_buildings(
                     } else {
                         in_floor_y == 1
                     };
-                    let ground_storefront = is_retail && floor_idx == 0 && !is_corner && in_floor_y >= 1;
+                    let ground_storefront = is_retail && floor_idx == 0 && !is_corner && !is_door_jamb && in_floor_y >= 1;
                     let use_glass = cfg.buildings.windows
                         && !is_windowless
                         && !is_top_floor
+                        && !(is_door_jamb && rel_y <= 3)
                         && rel_y >= 1
                         && rel_y < wall_h - 1
                         && ((is_win_col && in_window_row) || ground_storefront);
@@ -2301,10 +2382,8 @@ pub fn build_buildings(
                 let room_span = if is_school { 7 } else { 6 };
                 let is_apartment_bldg = !is_school && podjezd_frame.is_some();
 
-                // Protect column immediately behind exterior door(s) so partitions never block entry
-                let near_ext_door = [door_pos, second_door_pos].into_iter().flatten().any(|(dx, dz)| {
-                    (x - dx).abs() + (z - dz).abs() == 1
-                });
+                // Protect ONLY the cell(s) directly behind exterior door(s) so partitions never knock out side walls flanking doors!
+                let near_ext_door = ext_door_inner_cells.contains(&(x, z));
 
                 // Compute cell coordinates inside the door-anchored подъезд coordinate frame
                 let mut is_podjezd_zone = false;
@@ -2332,9 +2411,11 @@ pub fn build_buildings(
                     if depth >= 1 && depth <= pod_depth && lat.abs() <= pod_half {
                         is_podjezd_zone = true;
                         // Place stairs against the side wall on 5-wide lobbies so the central hall stays 100% open!
+                        // Exactly (level_h - 1) rising steps, terminating flush onto the SOLID upper floor landing!
                         let stair_lat = if pod_half >= 2 { -2 } else { -1 };
                         let stair_start_d = 2;
-                        let stair_end_d = (stair_start_d + level_h).min(pod_depth);
+                        let stair_steps = (level_h - 1).max(3);
+                        let stair_end_d = (stair_start_d + stair_steps).min(pod_depth);
                         if lat == stair_lat && depth >= stair_start_d && depth < stair_end_d {
                             is_pod_stair = true;
                             pod_stair_step = depth - stair_start_d;
@@ -2400,10 +2481,15 @@ pub fn build_buildings(
                     }
                 }
 
-                // Fallback compact stair only on small non-podjezd multi-story houses
-                let has_small_stairs = !is_apartment_bldg && !is_retail && wall_h >= level_h * 2 && fw >= 7 && fl >= 7;
-                let is_stair_col = is_pod_stair || (has_small_stairs && rx == 2 && rz >= 2 && rz < 2 + level_h);
-                let is_stair_clear = is_pod_stair_clear || (has_small_stairs && rx == 2 && (rz == 1 || rz == 2 + level_h));
+                // Fallback compact stair only on small non-podjezd multi-story houses (guaranteed full landing clearance!)
+                let small_steps = (level_h - 1).max(3);
+                let has_small_stairs = !is_apartment_bldg
+                    && !is_retail
+                    && wall_h >= level_h * 2
+                    && fw >= 7
+                    && fl >= (3 + small_steps) as usize;
+                let is_stair_col = is_pod_stair || (has_small_stairs && rx == 2 && rz >= 2 && rz < 2 + small_steps);
+                let is_stair_clear = is_pod_stair_clear || (has_small_stairs && rx == 2 && (rz == 1 || rz == 2 + small_steps));
                 let stair_step = if is_pod_stair { pod_stair_step } else { rz - 2 };
                 let active_stair_id = if is_pod_stair { pod_stair_id } else { fallback_stair_id };
 
@@ -2497,8 +2583,8 @@ pub fn build_buildings(
                         }
                     } else if is_pod_elevator_door && in_floor_y >= 3 {
                         world.set_block_id(x, y, z, elevator_frame_id);
-                    } else if is_stair_col && floor_idx * level_h + level_h <= top_y - start_y {
-                        // Solid masonry riser directly beneath every stair tread (NO hollow floating stairs!)
+                    } else if is_stair_col && (floor_idx * level_h + level_h <= top_y - start_y || (has_rooftop_exit && is_pod_stair && floor_idx == est_floors_built - 1)) {
+                        // Solid masonry riser directly beneath every stair tread (NO hollow floating stairs, exact flush step to landing!)
                         if in_floor_y == stair_step + 1 {
                             world.set_block_id(x, y, z, active_stair_id);
                         } else if in_floor_y < stair_step + 1 {
@@ -2615,10 +2701,23 @@ pub fn build_buildings(
                         let cls_local_p = par.rem_euclid(room_span);
                         let cls_local_perp = ((perp - corr_mid).abs() - 3).max(0);
 
-                        if is_class_door && (in_floor_y == 1 || in_floor_y == 2) && floor_idx * level_h + 2 <= top_y - start_y {
+                        if is_class_door && !is_class_div && (in_floor_y == 1 || in_floor_y == 2) && floor_idx * level_h + 2 <= top_y - start_y {
                             let half = if in_floor_y == 1 { "lower" } else { "upper" };
-                            let df = if along_x { "south" } else { "east" };
+                            let df = if along_x {
+                                if perp < corr_mid { "south" } else { "north" }
+                            } else {
+                                if perp < corr_mid { "east" } else { "west" }
+                            };
                             world.set_block(x, y, z, &format!("minecraft:oak_door[facing={df},half={half},hinge=left]"));
+                            if in_floor_y == 1 {
+                                let (ddx, ddz) = match df {
+                                    "east" => (1, 0),
+                                    "west" => (-1, 0),
+                                    "north" => (0, -1),
+                                    _ => (0, 1),
+                                };
+                                placed_doors.push((x, y, z, ddx, ddz, wall_accent_id));
+                            }
                         } else if is_corr_wall || is_class_div {
                             if cls_local_p == 1 && !in_corr && cls_local_perp >= 1 && cls_local_perp <= 3 && in_floor_y == 2 && is_class_div {
                                 world.set_block_id(x, y, z, chalkboard_id);
@@ -2676,7 +2775,7 @@ pub fn build_buildings(
                 || !is_in(x + 1, z - 1)
                 || !is_in(x - 1, z + 1)
                 || !is_in(x + 1, z + 1);
-            if cfg.buildings.roof_shapes && footprint.len() >= 6 {
+            if cfg.buildings.roof_shapes && footprint.len() >= 4 {
                 let dx = (x as f64 - cx_f).abs() / half_span_x;
                 let dz = (z as f64 - cz_f).abs() / half_span_z;
                 let raw_rh = ((b.roof_height_m.max(4.4) / scale).round() as i32).clamp(3, 14);
@@ -3029,22 +3128,21 @@ pub fn build_buildings(
         }
 
         // Rooftop stairwell exit bulkhead (`будка выхода на крышу`) on buildings taller than 4 floors!
-        let est_floors_built = wall_h / level_h.max(1);
-        if is_full_mode && est_floors_built >= 5 && resolved_roof == "flat" && !is_church && !is_windowless {
+        if has_rooftop_exit {
             if let Some((pdx, pdz, ix, iz, tx, tz, pod_depth, pod_half, sf, _)) = podjezd_frame {
                 let stair_lat = if pod_half >= 2 { -2 } else { -1 };
                 let roof_y = top_y + 1;
                 let stair_start_d = 2;
-                let stair_end_d = (stair_start_d + level_h).min(pod_depth);
-                let head_d = stair_end_d;
+                let stair_steps = (level_h - 1).max(3);
+                let head_d = (stair_start_d + stair_steps).min(pod_depth);
                 let hx = pdx + ix * head_d + tx * stair_lat;
                 let hz = pdz + iz * head_d + tz * stair_lat;
                 let door_x = hx + tx;
                 let door_z = hz + tz;
 
                 if is_in(hx, hz) && is_in(door_x, door_z) && roof_y + 4 <= 316 {
-                    // Open stairwell hatch straight through the flat roof slab so players walk right up!
-                    for d_open in stair_start_d..=head_d {
+                    // Open stairwell hatch strictly over the rising steps (top landing at head_d stays SOLID!)
+                    for d_open in stair_start_d..head_d {
                         let ox = pdx + ix * d_open + tx * stair_lat;
                         let oz = pdz + iz * d_open + tz * stair_lat;
                         if is_in(ox, oz) {
@@ -3054,10 +3152,6 @@ pub fn build_buildings(
                             }
                         }
                     }
-                    // Continue the final stair step neatly onto roof level
-                    let top_step_x = pdx + ix * (head_d - 1).max(stair_start_d) + tx * stair_lat;
-                    let top_step_z = pdz + iz * (head_d - 1).max(stair_start_d) + tz * stair_lat;
-                    world.set_block_id(top_step_x, top_y, top_step_z, pod_stair_id);
 
                     // Build solid concrete/masonry roof-access bulkhead walls enclosing the stairwell opening
                     let d_min = stair_start_d - 1;

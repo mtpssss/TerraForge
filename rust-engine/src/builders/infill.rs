@@ -103,12 +103,12 @@ fn is_roof_pixel(rgb: [u8; 3], local_bg_lum: f64) -> bool {
     if greenness < 9.0 && sat < 0.24 && lum >= 142.0 && lum >= local_bg_lum + 22.0 {
         return true;
     }
-    // 5. Crisp gray slate/metal roof contrasting against grassy/earthy yard (common across RU/CIS towns!)
-    if greenness < 7.0 && sat < 0.22 && lum >= 106.0 && lum <= 190.0 && (lum - local_bg_lum) >= 20.0 {
+    // 5. Crisp gray/slate/metal roof contrasting against grassy/earthy yard (common across RU/CIS towns!)
+    if greenness < 7.0 && sat < 0.22 && lum >= 88.0 && lum <= 194.0 && (lum - local_bg_lum) >= 18.0 {
         return true;
     }
     // 6. Warm brown/rust tile roof contrasting against surroundings
-    if rf >= 118.0 && rf >= gf + 8.0 && gf >= bf + 6.0 && (lum - local_bg_lum) >= 20.0 && lum >= 112.0 {
+    if rf >= 112.0 && rf >= gf + 8.0 && gf >= bf + 6.0 && (lum - local_bg_lum) >= 18.0 && lum >= 104.0 {
         return true;
     }
     false
