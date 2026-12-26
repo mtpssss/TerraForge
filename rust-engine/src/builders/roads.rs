@@ -150,10 +150,13 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
     let pillar_id = world.intern_block("minecraft:stone_bricks");
     let embankment_dirt_id = world.intern_block("minecraft:dirt");
     let air_id = 0u16;
+    let _ = fence_id;
 
     // Track every road pixel so streetlights, trees & bushes NEVER spawn on a road or intersection!
     let mut road_deck_mask = vec![false; world.width * world.length];
     let mut lamp_candidates: Vec<(i32, i32, bool)> = Vec::new(); // (x, z, is_highway)
+    let mut bridge_rail_cells: std::collections::HashSet<(i32, i32, i32)> =
+        std::collections::HashSet::new();
 
     // Render order: trails/dirt/gravel FIRST, major highways & bridges LAST so intersections stay crisp!
     let mut order: Vec<(usize, RoadStyle, u8)> = osm
@@ -207,6 +210,55 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
         let outer_w = half_w + shoulder_w.max(sidewalk_w);
         let outer = outer_w.ceil() as i32 + 1;
 
+        // Precompute full polyline arc-length & endpoint elevations for seamless flush bridge ramps!
+        let n_pts = road.points.len();
+        let mut cum_len = vec![0.0f64; n_pts];
+        for i in 1..n_pts {
+            let dx = road.points[i].0 - road.points[i - 1].0;
+            let dz = road.points[i].1 - road.points[i - 1].1;
+            cum_len[i] = cum_len[i - 1] + (dx * dx + dz * dz).sqrt();
+        }
+        let total_len = *cum_len.last().unwrap_or(&0.0);
+        let bridge_y_start = if n_pts > 0 {
+            let (sx, sz) = road.points[0];
+            world.get_surface_y(sx.round() as i32, sz.round() as i32)
+        } else {
+            64
+        };
+        let bridge_y_end = if n_pts > 0 {
+            let (ex, ez) = road.points[n_pts - 1];
+            world.get_surface_y(ex.round() as i32, ez.round() as i32)
+        } else {
+            64
+        };
+        let is_active_bridge = road.is_bridge && cfg.roads.bridges && total_len >= 2.0;
+        let bridge_has_water_below = if is_active_bridge {
+            let mut found_low = false;
+            for &(px, pz) in &road.points {
+                let ix = px.round() as i32;
+                let iz = pz.round() as i32;
+                if world.in_bounds_xz(ix, iz) {
+                    let sy = world.get_surface_y(ix, iz);
+                    let nm = world.block_name(world.get_block_id(ix, sy, iz));
+                    if nm.contains("water") {
+                        found_low = true;
+                        break;
+                    }
+                }
+            }
+            found_low
+        } else {
+            false
+        };
+        let bridge_arch_h: f64 = if !is_active_bridge {
+            0.0
+        } else if bridge_has_water_below && total_len >= 10.0 {
+            1.0
+        } else {
+            0.0
+        };
+        let ramp_len = (total_len * 0.30).clamp(3.0, 6.0).min(total_len * 0.45);
+
         for seg in 0..road.points.len().saturating_sub(1) {
             let (ax, az) = road.points[seg];
             let (bx, bz) = road.points[seg + 1];
@@ -235,13 +287,33 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                     }
 
                     let t = (((px - ax) * ux + (pz - az) * uz) / seg_len).clamp(0.0, 1.0);
+                    let s_global = cum_len[seg] + t * seg_len;
+                    let g_t = if total_len > 1e-4 { (s_global / total_len).clamp(0.0, 1.0) } else { 0.0 };
                     let interp_y = (deck_y_a as f64 + (deck_y_b - deck_y_a) as f64 * t).round() as i32;
                     let local_surf = world.get_surface_y(x, z);
 
-                    // Smooth road grading on hills/slopes (gentle blend toward centerline profile on highways & paved roads)
-                    let road_y = if road.is_bridge && cfg.roads.bridges {
-                        interp_y.max(local_surf) + 2
-                    } else if is_highway && (interp_y - local_surf).abs() <= 4 {
+                    // Seamless road & bridge elevation profile:
+                    // - Bridges start & end FLUSH (+0) with the connecting road, easing gently over water!
+                    // - Highways smoothly grade toward centerline without harsh 2-block cliffs.
+                    let road_y = if is_active_bridge {
+                        let base_line = bridge_y_start as f64 + (bridge_y_end - bridge_y_start) as f64 * g_t;
+                        let arch = if bridge_arch_h > 0.0 && ramp_len > 0.5 {
+                            let edge_d = s_global.min(total_len - s_global).max(0.0);
+                            let u = (edge_d / ramp_len).clamp(0.0, 1.0);
+                            let smooth = u * u * (3.0 - 2.0 * u);
+                            bridge_arch_h * smooth
+                        } else {
+                            0.0
+                        };
+                        let deck_f = base_line + arch;
+                        let deck_i = deck_f.round() as i32;
+                        // Never sink under local land bank at bridge approaches
+                        if s_global < 2.0 || (total_len - s_global) < 2.0 {
+                            local_surf
+                        } else {
+                            deck_i
+                        }
+                    } else if is_highway && (interp_y - local_surf).abs() <= 3 {
                         interp_y
                     } else if is_major && (interp_y - local_surf).abs() <= 2 {
                         ((interp_y + local_surf) as f64 * 0.5).round() as i32
@@ -250,7 +322,7 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                     };
 
                     // Fill embankment beneath graded road deck so roads NEVER float over slopes!
-                    if !road.is_bridge && road_y > local_surf {
+                    if !is_active_bridge && road_y > local_surf {
                         let fill_bid = if is_unpaved { embankment_dirt_id } else { andesite_id };
                         for fy in local_surf..road_y {
                             world.set_block_id(x, fy, z, fill_bid);
@@ -258,7 +330,7 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                     }
 
                     // Ensure solid support underneath road bed (prevents hollow air gaps on steep ledges)
-                    if !road.is_bridge && world.get_block_id(x, road_y - 1, z) == 0 {
+                    if !is_active_bridge && world.get_block_id(x, road_y - 1, z) == 0 {
                         let base_fill = if is_unpaved { embankment_dirt_id } else { andesite_id };
                         world.set_block_id(x, road_y - 1, z, base_fill);
                     }
@@ -292,33 +364,32 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
 
                         let bid = match style {
                             RoadStyle::Highway => {
-                                let lanes = road.lanes.unwrap_or(4).max(2);
+                                let lanes = road.lanes.unwrap_or(2).max(2);
+                                let wide_divided = lanes >= 4 && half_w >= 4.5;
                                 let is_edge_line = cfg.roads.markings
-                                    && d >= half_w - 0.65
-                                    && d <= half_w + 0.05;
-                                let is_median = lanes >= 4 && d < 0.45;
+                                    && half_w >= 3.5
+                                    && d >= half_w - 0.52
+                                    && d <= half_w;
+                                let is_median = cfg.roads.markings
+                                    && wide_divided
+                                    && d < 0.45;
                                 let is_lane_dash = cfg.roads.markings
-                                    && lanes >= 4
-                                    && d >= half_w * 0.46
+                                    && wide_divided
+                                    && d >= half_w * 0.48
                                     && d <= half_w * 0.58
-                                    && ((along as i32).rem_euclid(7) < 3);
-                                let is_center_yellow = cfg.roads.markings
-                                    && lanes < 4
-                                    && d < 0.5
-                                    && ((along as i32).rem_euclid(6) < 3);
+                                    && ((along.round() as i32).rem_euclid(7) < 3);
+                                let is_center_dash = cfg.roads.markings
+                                    && !wide_divided
+                                    && half_w >= 2.6
+                                    && d < 0.42
+                                    && ((along.round() as i32).rem_euclid(6) < 3);
 
                                 if is_median {
-                                    if (along as i32).rem_euclid(12) == 0 {
-                                        curb_id
-                                    } else {
-                                        yellow_line_id
-                                    }
-                                } else if is_edge_line || is_lane_dash {
-                                    white_line_id
-                                } else if is_center_yellow {
                                     yellow_line_id
+                                } else if is_edge_line || is_lane_dash || is_center_dash {
+                                    white_line_id
                                 } else if cfg.roads.asphalt_weathering {
-                                    match h % 8 {
+                                    match h % 12 {
                                         0 => blackstone_id,
                                         1 => asphalt_alt_id,
                                         _ => asphalt_id,
@@ -331,16 +402,13 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                                 if is_crosswalk {
                                     white_line_id
                                 } else if cfg.roads.markings
-                                    && d < 0.52
-                                    && ((along as i32).rem_euclid(6) < 3)
+                                    && half_w >= 2.6
+                                    && d < 0.42
+                                    && ((along.round() as i32).rem_euclid(6) < 3)
                                 {
-                                    if road.lanes.unwrap_or(0) >= 4 {
-                                        yellow_line_id
-                                    } else {
-                                        white_line_id
-                                    }
+                                    white_line_id
                                 } else if cfg.roads.asphalt_weathering {
-                                    match h % 9 {
+                                    match h % 12 {
                                         0 => asphalt_alt_id,
                                         1 => blackstone_id,
                                         _ => asphalt_id,
@@ -442,6 +510,9 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                         };
 
                         world.set_block_id(x, road_y, z, bid);
+                        if !is_active_bridge {
+                            world.set_surface_y(x, z, road_y);
+                        }
                         if is_paved_street || matches!(style, RoadStyle::Gravel | RoadStyle::Dirt | RoadStyle::Sand) {
                             road_deck_mask[z as usize * world.width + x as usize] = true;
                         }
@@ -453,18 +524,15 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                             }
                         }
 
-                        // Central crash barrier on wide 4+ lane motorways
-                        if is_highway && !road.is_bridge && road.lanes.unwrap_or(4) >= 4 && d < 0.32 && (along as i32).rem_euclid(2) == 0 {
-                            world.set_block_id(x, road_y + 1, z, guardrail_id);
-                        }
-
-                        // Bridge deck, railings & deep piers extending to solid riverbed
-                        if road.is_bridge && cfg.roads.bridges {
+                        // Bridge deck underside, connected stone-wall parapets (NOT blocking road ends!) & deep piers
+                        if is_active_bridge {
                             world.set_block_id(x, road_y - 1, z, pillar_id);
-                            if d >= half_w - 0.85 {
-                                world.set_block_id(x, road_y + 1, z, fence_id);
+                            let in_bridge_mid = s_global >= 1.5 && (total_len - s_global) >= 1.5;
+                            if in_bridge_mid && d >= half_w - 0.65 && d <= half_w {
+                                world.set_block_id(x, road_y + 1, z, guardrail_id);
+                                bridge_rail_cells.insert((x, road_y + 1, z));
                             }
-                            if (along as i32).rem_euclid(10) == 0 && d >= half_w - 1.2 {
+                            if in_bridge_mid && (s_global.round() as i32).rem_euclid(10) == 0 && d >= half_w - 1.0 {
                                 let mut py = road_y - 2;
                                 let min_pier_y = (road_y - 28).max(-60);
                                 while py >= min_pier_y {
@@ -488,15 +556,22 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                             if h % 2 == 0 { dirt_path_id } else { dirt_id }
                         };
                         world.set_block_id(x, road_y, z, sh_bid);
+                        if !is_active_bridge {
+                            world.set_surface_y(x, z, road_y);
+                        }
                         for cy in (road_y + 1)..=(road_y + 3) {
                             world.set_block_id(x, cy, z, air_id);
                         }
-                        if is_highway && !road.is_bridge && d >= half_w + shoulder_w - 0.7 && road_y > local_surf + 1 {
+                        if is_highway && !is_active_bridge && d >= half_w + shoulder_w - 0.7 && road_y > local_surf + 1 {
                             world.set_block_id(x, road_y + 1, z, guardrail_id);
+                            bridge_rail_cells.insert((x, road_y + 1, z));
                         }
                     } else if has_sidewalk {
                         let is_curb = cfg.roads.curbs && d <= half_w + 0.65;
                         world.set_block_id(x, road_y, z, if is_curb { curb_id } else { sidewalk_id });
+                        if !is_active_bridge {
+                            world.set_surface_y(x, z, road_y);
+                        }
                         for cy in (road_y + 1)..=(road_y + 3) {
                             world.set_block_id(x, cy, z, air_id);
                         }
@@ -525,6 +600,30 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                 }
             }
         }
+    }
+
+    // Connect all placed bridge & highway parapet walls cleanly (zero spiky disconnected posts!)
+    for &(rx, ry, rz) in &bridge_rail_cells {
+        let is_conn = |px: i32, pz: i32| -> bool {
+            bridge_rail_cells.contains(&(px, ry, pz))
+                || (world.in_bounds(px, ry, pz)
+                    && world.block_name(world.get_block_id(px, ry, pz)).contains("_wall"))
+        };
+        let e = is_conn(rx + 1, rz);
+        let w = is_conn(rx - 1, rz);
+        let n = is_conn(rx, rz - 1);
+        let s = is_conn(rx, rz + 1);
+        let straight_ns = n && s && !e && !w;
+        let straight_ew = e && w && !n && !s;
+        let up = !(straight_ns || straight_ew);
+        let state = format!(
+            "minecraft:stone_brick_wall[east={},north={},south={},up={up},waterlogged=false,west={}]",
+            if e { "low" } else { "none" },
+            if n { "low" } else { "none" },
+            if s { "low" } else { "none" },
+            if w { "low" } else { "none" },
+        );
+        world.set_block(rx, ry, rz, &state);
     }
 
     // Post-pass: place streetlights ONLY on true sidewalks/verges (never on asphalt, crosswalks, gravel, dirt, or intersections!)

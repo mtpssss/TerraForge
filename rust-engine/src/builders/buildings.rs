@@ -2529,10 +2529,15 @@ pub fn build_buildings(
                     || ((rlz == 1 || rlz == room_span - 1) && rlx == 3);
                 let room_id = (rx / room_span) * 31 + (rz / room_span) * 17 + (b.id as i32);
 
+                let total_floors_bldg_int = (wall_h / level_h.max(1)).max(1);
                 for y in start_y..=top_y {
                     let rel_y = y - start_y;
                     let floor_idx = rel_y / level_h;
                     let in_floor_y = rel_y % level_h;
+                    // Partial top/attic slice beneath the roof (fewer than `level_h` blocks tall):
+                    // seal the ceiling slab at in_floor_y==0, ZERO rooms/walls/doors/furniture inside the roof!
+                    let is_partial_attic = floor_idx >= total_floors_bldg_int
+                        || (floor_idx * level_h + level_h > top_y - start_y + 1);
 
                     if rel_y == 0 || in_floor_y == 0 {
                         // Safe staircase opening (only open directly above rising steps; solid landing everywhere else!)
@@ -2541,7 +2546,7 @@ pub fn build_buildings(
                         } else if is_pod_elevator_shaft {
                             // Solid safe elevator cab floor at EVERY level (ZERO lethal death pits!)
                             world.set_block_id(x, y, z, plinth_id);
-                        } else if is_school {
+                        } else if is_school && !is_partial_attic {
                             let along_x = fw >= fl;
                             let corr_mid = if along_x { fl as i32 / 2 } else { fw as i32 / 2 };
                             let perp = if along_x { rz } else { rx };
@@ -2571,6 +2576,9 @@ pub fn build_buildings(
                         } else {
                             world.set_block_id(x, y, z, air_id);
                         }
+                    } else if is_partial_attic && !(has_rooftop_exit && is_pod_stair) {
+                        // Keep roof/attic space completely empty — NO room partitions, doors, lights, or furniture!
+                        world.set_block_id(x, y, z, air_id);
                     } else if is_pod_elevator_wall {
                         world.set_block_id(x, y, z, elevator_frame_id);
                     } else if is_pod_elevator_door && (in_floor_y == 1 || in_floor_y == 2) {

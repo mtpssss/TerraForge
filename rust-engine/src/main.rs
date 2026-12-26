@@ -132,7 +132,7 @@ fn run(config_path: &Path) -> Result<(), String> {
         .connect_timeout(Duration::from_secs(8))
         .tcp_nodelay(true)
         .pool_max_idle_per_host(4)
-        .user_agent("TerraForge-Obsidian/1.8.1 (Minecraft Real World Generator)")
+        .user_agent("TerraForge-Obsidian/1.8.2 (Minecraft Real World Generator)")
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 

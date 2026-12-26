@@ -167,6 +167,20 @@ pub fn build_details(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConf
     let oak_post_id = world.intern_block("minecraft:oak_log");
     let wall_post_id = world.intern_block("minecraft:stone_bricks");
 
+    // Helper: detect road asphalt / lane markings so fences, walls, poles & lamps never spawn on roads!
+    let is_road_ground = |w: &VoxelWorld, px: i32, py: i32, pz: i32| -> bool {
+        let nm = w.block_name(w.get_block_id(px, py, pz));
+        matches!(
+            nm,
+            "minecraft:gray_concrete"
+                | "minecraft:gray_terracotta"
+                | "minecraft:cyan_terracotta"
+                | "minecraft:polished_blackstone"
+                | "minecraft:white_concrete"
+                | "minecraft:yellow_concrete"
+        )
+    };
+
     // Track (x, y, z, base_name, kind_code: 0=fence, 1=wall, 2=iron_bars)
     let mut placed_barriers: HashSet<(i32, i32, i32, &'static str, u8)> = HashSet::new();
 
@@ -193,6 +207,10 @@ pub fn build_details(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConf
                 return;
             }
             let sy = world.get_surface_y(x, z);
+            if is_road_ground(world, x, sy, z) {
+                prev_pos = None;
+                return;
+            }
             let y_base = sy + 1;
             let is_post = !is_hedge && h_blocks >= 2 && run_idx % 6 == 0;
             for dy in 0..h_blocks {
@@ -260,17 +278,6 @@ pub fn build_details(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConf
     }
 
     // Helper: detect road asphalt / lane markings so poles & lamps never spawn in the middle of a road
-    let is_road_ground = |w: &VoxelWorld, px: i32, py: i32, pz: i32| -> bool {
-        let nm = w.block_name(w.get_block_id(px, py, pz));
-        matches!(
-            nm,
-            "minecraft:gray_concrete"
-                | "minecraft:cyan_terracotta"
-                | "minecraft:polished_blackstone"
-                | "minecraft:white_concrete"
-                | "minecraft:yellow_concrete"
-        )
-    };
     let find_verge_spot = |w: &VoxelWorld, ox: i32, oz: i32| -> Option<(i32, i32, i32)> {
         let osy = w.get_surface_y(ox, oz);
         if !is_road_ground(w, ox, osy, oz)
