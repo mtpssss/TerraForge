@@ -2592,10 +2592,11 @@ pub fn build_buildings(
                     } else if is_pod_elevator_door && in_floor_y >= 3 {
                         world.set_block_id(x, y, z, elevator_frame_id);
                     } else if is_stair_col && (floor_idx * level_h + level_h <= top_y - start_y || (has_rooftop_exit && is_pod_stair && floor_idx == est_floors_built - 1)) {
-                        // Solid masonry riser directly beneath every stair tread (NO hollow floating stairs, exact flush step to landing!)
+                        // Solid masonry riser ONLY on ground floor (floor_idx == 0); upper flights stay open-stringer
+                        // so stacked flights NEVER brick up the headroom tunnel of the staircase directly below!
                         if in_floor_y == stair_step + 1 {
                             world.set_block_id(x, y, z, active_stair_id);
-                        } else if in_floor_y < stair_step + 1 {
+                        } else if floor_idx == 0 && in_floor_y < stair_step + 1 {
                             world.set_block_id(x, y, z, plinth_id);
                         } else {
                             world.set_block_id(x, y, z, air_id);
