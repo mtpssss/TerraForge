@@ -48,8 +48,9 @@ pub struct OsmRoad {
 #[derive(Debug, Clone)]
 pub struct OsmRailway {
     pub points: Vec<(f64, f64)>,
-    #[allow(dead_code)]
     pub rail_type: String,
+    pub is_bridge: bool,
+    pub is_tunnel: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -742,9 +743,21 @@ fn parse_overpass_value(val: &Value, geo: &GeoTransform) -> Result<OsmData, Stri
 
         if let Some(rt) = get("railway") {
             if matches!(rt, "rail" | "tram" | "light_rail" | "narrow_gauge" | "subway") {
+                let is_bridge = matches!(get("bridge"), Some("yes" | "viaduct" | "true"));
+                let explicit_tunnel = matches!(get("tunnel"), Some("yes" | "true" | "subway"));
+                let layer_neg = get("layer")
+                    .and_then(parse_number)
+                    .map(|v| v < 0.0)
+                    .unwrap_or(false);
+                // Subway lines default to underground unless explicitly elevated/bridge or surface-tagged
+                let is_tunnel = explicit_tunnel
+                    || (!is_bridge && layer_neg)
+                    || (rt == "subway" && !is_bridge && get("Bridge").is_none() && get("embankment").is_none());
                 data.railways.push(OsmRailway {
                     points: pts,
                     rail_type: rt.to_string(),
+                    is_bridge,
+                    is_tunnel,
                 });
             }
             continue;

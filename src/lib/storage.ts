@@ -1,5 +1,6 @@
 import {
   GenerationConfig,
+  GenerationResult,
   MapViewState,
   NavTab,
   SavedLocation,
@@ -11,6 +12,7 @@ import { DEFAULT_CONFIG } from './presets';
 
 const STATE_KEY = 'terraforge.app_state.v1';
 const LOCATIONS_KEY = 'terraforge.saved_locations.v1';
+const RECENT_WORLDS_KEY = 'terraforge.recent_worlds.v1';
 
 export interface PersistedAppState {
   theme: ThemeMode;
@@ -126,6 +128,25 @@ export function loadSavedLocations(): SavedLocation[] {
 export function saveSavedLocations(locations: SavedLocation[]): void {
   try {
     localStorage.setItem(LOCATIONS_KEY, JSON.stringify(locations));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function loadRecentWorlds(): GenerationResult[] {
+  try {
+    const raw = localStorage.getItem(RECENT_WORLDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 8) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveRecentWorlds(worlds: GenerationResult[]): void {
+  try {
+    localStorage.setItem(RECENT_WORLDS_KEY, JSON.stringify(worlds.slice(0, 8)));
   } catch {
     // Ignore quota errors
   }

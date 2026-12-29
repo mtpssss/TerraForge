@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   GenerationConfig,
   GenerationResult,
@@ -13,8 +13,10 @@ import {
 import { LandmarkPreset, estimateAreaBlocks } from './lib/presets';
 import {
   loadAppState,
+  loadRecentWorlds,
   loadSavedLocations,
   saveAppState,
+  saveRecentWorlds,
   saveSavedLocations,
 } from './lib/storage';
 import { applyTheme, subscribeSystemTheme } from './lib/themes';
@@ -40,7 +42,9 @@ export const App: React.FC = () => {
   const [selectionMode, setSelectionMode] = useState<SelectionMode>(initial.selectionMode);
   const [config, setConfig] = useState<GenerationConfig>(initial.config);
   const [savedLocations, setSavedLocations] = useState<SavedLocation[]>(() => loadSavedLocations());
+  const [recentWorlds, setRecentWorlds] = useState<GenerationResult[]>(() => loadRecentWorlds());
   const [rustReady, setRustReady] = useState(false);
+  const [appVersion, setAppVersion] = useState('1.9.0');
 
   const [generating, setGenerating] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
@@ -48,7 +52,7 @@ export const App: React.FC = () => {
   const [progressStage, setProgressStage] = useState('init');
   const [logs, setLogs] = useState<string[]>([]);
   const [genError, setGenError] = useState<string | null>(null);
-  const [result, setResult] = useState<GenerationResult | null>(null);
+  const [result, setResult] = useState<GenerationResult | null>(() => loadRecentWorlds()[0] ?? null);
   const [updater, setUpdater] = useState<UpdaterEvent>({ status: 'idle' });
 
   useEffect(() => {
@@ -72,14 +76,19 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [theme, activeTab, sidebarCollapsed, mapLayer, mapView, selectionMode, config]);
 
-  // Persist user-saved custom locations
+  // Persist user-saved custom locations & recent generated worlds
   useEffect(() => {
     saveSavedLocations(savedLocations);
   }, [savedLocations]);
 
   useEffect(() => {
+    saveRecentWorlds(recentWorlds);
+  }, [recentWorlds]);
+
+  useEffect(() => {
     window.terraforge?.getAppInfo().then((info) => {
       setRustReady(info.rustBinaryExists);
+      if (info.version) setAppVersion(info.version);
       setConfig((prev) => ({
         ...prev,
         output_dir: prev.output_dir || info.defaultOutputDir,
@@ -91,10 +100,10 @@ export const App: React.FC = () => {
         setProgressPct(ev.percent ?? 0);
         setProgressStage(ev.stage ?? 'working');
         if (ev.message) {
-          setLogs((prev) => [...prev.slice(-80), `[${ev.stage}] ${ev.message}`]);
+          setLogs((prev) => [...prev.slice(-100), `[${ev.stage}] ${ev.message}`]);
         }
       } else if (ev.type === 'log' && ev.message) {
-        setLogs((prev) => [...prev.slice(-80), ev.message!]);
+        setLogs((prev) => [...prev.slice(-100), ev.message!]);
       } else if (ev.type === 'error' && ev.message) {
         setGenError(ev.message);
       }
@@ -179,7 +188,8 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleGenerate = async () => {
+  const handleGenerate = useCallback(async () => {
+    if (generating) return;
     if (!window.terraforge) {
       setLogs(['Запустите приложение в Electron для доступа к движку Rust geo-core.']);
       setGenError('Electron IPC недоступен в браузерном режиме.');
@@ -194,7 +204,17 @@ export const App: React.FC = () => {
     setLogs(['Запуск движка Rust geo-core...']);
     try {
       const res = await window.terraforge.generateWorld(config);
-      setResult(res);
+      const enriched: GenerationResult = {
+        ...res,
+        world_name: config.world_name,
+        mc_version: config.mc_version,
+        created_at: Date.now(),
+      };
+      setResult(enriched);
+      setRecentWorlds((prev) => {
+        const filtered = prev.filter((item) => item.world_dir !== enriched.world_dir);
+        return [enriched, ...filtered].slice(0, 8);
+      });
       setProgressPct(100);
       setProgressStage('done');
       setLogs((prev) => [
@@ -208,7 +228,36 @@ export const App: React.FC = () => {
     } finally {
       setGenerating(false);
     }
-  };
+  }, [config, generating]);
+
+  // Global keyboard shortcuts: Ctrl+G (Generate), Ctrl+1..5 (Switch Tabs)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const k = e.key.toLowerCase();
+      if (k === 'g') {
+        e.preventDefault();
+        handleGenerate();
+      } else if (k === '1') {
+        e.preventDefault();
+        setActiveTab('map');
+      } else if (k === '2') {
+        e.preventDefault();
+        setActiveTab('settings');
+      } else if (k === '3') {
+        e.preventDefault();
+        setActiveTab('blocks');
+      } else if (k === '4') {
+        e.preventDefault();
+        setActiveTab('presets');
+      } else if (k === '5') {
+        e.preventDefault();
+        setActiveTab('preview');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleGenerate]);
 
   const handleCancel = async () => {
     await window.terraforge?.cancelGeneration();
@@ -224,6 +273,7 @@ export const App: React.FC = () => {
         theme={theme}
         onThemeChange={setTheme}
         rustReady={rustReady}
+        appVersion={appVersion}
         updater={updater}
         onCheckUpdate={() => window.terraforge?.checkForUpdates()}
         onDownloadUpdate={() => window.terraforge?.downloadUpdate()}
@@ -240,6 +290,12 @@ export const App: React.FC = () => {
           estimatedLength={est.length}
           estimatedChunks={est.chunks}
           areaKm2={est.areaKm2}
+          scaleMetersPerBlock={config.scale_meters_per_block}
+          mcVersion={config.mc_version}
+          generationMode={config.generation_mode ?? 'full'}
+          postWarEnabled={config.post_war.enabled}
+          excludedBlocksCount={config.palette.excluded_blocks.length}
+          hasPreview={Boolean(result)}
           onGenerate={handleGenerate}
           generating={generating}
         />
@@ -253,6 +309,20 @@ export const App: React.FC = () => {
                 setConfig((prev) => ({ ...prev, bbox, clip_polygon }))
               }
               scaleMetersPerBlock={config.scale_meters_per_block}
+              onScaleChange={(scale_meters_per_block) =>
+                setConfig((prev) => ({ ...prev, scale_meters_per_block }))
+              }
+              generationMode={config.generation_mode ?? 'full'}
+              onGenerationModeChange={(generation_mode) =>
+                setConfig((prev) => ({ ...prev, generation_mode }))
+              }
+              postWarEnabled={config.post_war.enabled}
+              onTogglePostWar={() =>
+                setConfig((prev) => ({
+                  ...prev,
+                  post_war: { ...prev.post_war, enabled: !prev.post_war.enabled },
+                }))
+              }
               worldName={config.world_name}
               onWorldNameChange={(world_name) => setConfig((prev) => ({ ...prev, world_name }))}
               layer={mapLayer}
@@ -299,7 +369,12 @@ export const App: React.FC = () => {
             />
           )}
           {activeTab === 'preview' && (
-            <PreviewView result={result} onGenerate={handleGenerate} />
+            <PreviewView
+              result={result}
+              recentWorlds={recentWorlds}
+              onSelectRecent={(w) => setResult(w)}
+              onGenerate={handleGenerate}
+            />
           )}
         </main>
       </div>
@@ -311,6 +386,7 @@ export const App: React.FC = () => {
         logs={logs}
         error={genError}
         done={!generating && !genError && Boolean(result)}
+        worldDir={result?.world_dir ?? null}
         onCancel={handleCancel}
         onClose={() => {
           setModalOpen(false);

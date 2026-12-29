@@ -78,6 +78,7 @@ impl VoxelWorld {
         }
     }
 
+    #[allow(dead_code)]
     pub fn add_sign(&mut self, x: i32, y: i32, z: i32, lines: [String; 4]) -> bool {
         if !self.in_bounds(x, y, z) || !self.is_clipped_in(x, z) {
             return false;

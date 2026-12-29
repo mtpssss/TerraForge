@@ -6,6 +6,7 @@ interface TitleBarProps {
   theme: ThemeMode;
   onThemeChange: (mode: ThemeMode) => void;
   rustReady: boolean;
+  appVersion: string;
   updater: UpdaterEvent;
   onCheckUpdate: () => void;
   onDownloadUpdate: () => void;
@@ -16,6 +17,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   theme,
   onThemeChange,
   rustReady,
+  appVersion,
   updater,
   onCheckUpdate,
   onDownloadUpdate,
@@ -31,12 +33,15 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <span className="font-display font-semibold text-[13px] tracking-tight text-ink-primary">
             TerraForge
           </span>
-          <span className="font-mono text-[10px] uppercase tracking-wider text-ink-muted">
-            Obsidian Glass · Rust Engine
+          <span className="px-1.5 py-0.5 rounded-md bg-tertiary/80 border border-[var(--color-border-primary)] font-mono text-[10px] text-ink-secondary tabular-nums">
+            v{appVersion}
+          </span>
+          <span className="hidden sm:inline font-mono text-[10px] uppercase tracking-wider text-ink-muted">
+            Obsidian Glass · Rust Anvil Engine
           </span>
         </div>
         <div
-          className={`ml-2 px-2 py-0.5 rounded-full text-[10px] font-mono border ${
+          className={`ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono border ${
             rustReady
               ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
               : 'border-amber-500/25 bg-amber-500/10 text-amber-600 dark:text-amber-400'
@@ -47,6 +52,13 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </div>
 
       <div className="flex items-center gap-2 no-drag">
+        <span
+          title="Быстрый запуск генерации"
+          className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-tertiary/55 border border-[var(--color-border-primary)] font-mono text-[10px] text-ink-muted"
+        >
+          Ctrl+G · Старт
+        </span>
+
         {updater.status === 'available' && (
           <button
             type="button"

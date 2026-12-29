@@ -1,5 +1,5 @@
 use crate::sources::osm::{
-    OsmBuilding, OsmData, OsmLanduse, OsmNodeFeature, OsmRoad, OsmWaterPoly, OsmWaterway,
+    OsmBuilding, OsmData, OsmLanduse, OsmNodeFeature, OsmRailway, OsmRoad, OsmWaterPoly, OsmWaterway,
 };
 
 /// Generates a rich procedural fallback city + river + hills + park when offline mode is enabled
@@ -179,6 +179,18 @@ pub fn generate_procedural_scene(width: usize, length: usize, seed: u64) -> (Vec
             leaf_type: None,
         });
     }
+
+    // Scenic railway curving across the river on a masonry railway bridge
+    osm.railways.push(OsmRailway {
+        points: vec![
+            (wf * 0.86, lf * 0.06),
+            (wf * 0.86, lf * 0.45),
+            (wf * 0.82, lf * 0.94),
+        ],
+        rail_type: "rail".to_string(),
+        is_bridge: true,
+        is_tunnel: false,
+    });
 
     (elev, osm)
 }

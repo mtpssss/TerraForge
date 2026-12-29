@@ -149,6 +149,7 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
     let guardrail_id = world.intern_block("minecraft:stone_brick_wall");
     let pillar_id = world.intern_block("minecraft:stone_bricks");
     let embankment_dirt_id = world.intern_block("minecraft:dirt");
+    let grass_bevel_id = world.intern_block("minecraft:grass_block");
     let air_id = 0u16;
     let _ = fence_id;
 
@@ -208,9 +209,12 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
             && half_w >= 2.0;
         let sidewalk_w: f64 = if has_sidewalk { 1.45 } else { 0.0 };
         let outer_w = half_w + shoulder_w.max(sidewalk_w);
-        let outer = outer_w.ceil() as i32 + 1;
+        let bevel_w = if is_major || has_shoulder || has_sidewalk { 2.0 } else { 0.0 };
+        let scan_w = outer_w + bevel_w;
+        let outer = scan_w.ceil() as i32 + 1;
 
-        // Precompute full polyline arc-length & endpoint elevations for seamless flush bridge ramps!
+        // Precompute full polyline arc-length & smoothed vertex elevations so roads glide smoothly
+        // over raster DEM bumps and bridges connect flush (+0) at both approaches!
         let n_pts = road.points.len();
         let mut cum_len = vec![0.0f64; n_pts];
         for i in 1..n_pts {
@@ -219,18 +223,22 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
             cum_len[i] = cum_len[i - 1] + (dx * dx + dz * dz).sqrt();
         }
         let total_len = *cum_len.last().unwrap_or(&0.0);
-        let bridge_y_start = if n_pts > 0 {
-            let (sx, sz) = road.points[0];
-            world.get_surface_y(sx.round() as i32, sz.round() as i32)
-        } else {
-            64
-        };
-        let bridge_y_end = if n_pts > 0 {
-            let (ex, ez) = road.points[n_pts - 1];
-            world.get_surface_y(ex.round() as i32, ez.round() as i32)
-        } else {
-            64
-        };
+
+        let mut vertex_y: Vec<f64> = road
+            .points
+            .iter()
+            .map(|&(px, pz)| world.get_surface_y(px.round() as i32, pz.round() as i32) as f64)
+            .collect();
+        if n_pts >= 3 && !road.is_bridge {
+            for _ in 0..3 {
+                let prev = vertex_y.clone();
+                for i in 1..(n_pts - 1) {
+                    vertex_y[i] = (prev[i - 1] + prev[i] * 2.0 + prev[i + 1]) * 0.25;
+                }
+            }
+        }
+        let bridge_y_start = vertex_y.first().copied().unwrap_or(64.0).round() as i32;
+        let bridge_y_end = vertex_y.last().copied().unwrap_or(64.0).round() as i32;
         let is_active_bridge = road.is_bridge && cfg.roads.bridges && total_len >= 2.0;
         let bridge_has_water_below = if is_active_bridge {
             let mut found_low = false;
@@ -274,27 +282,30 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                 continue;
             }
 
-            let deck_y_a = world.get_surface_y(ax.round() as i32, az.round() as i32);
-            let deck_y_b = world.get_surface_y(bx.round() as i32, bz.round() as i32);
+            let deck_y_a = vertex_y[seg];
+            let deck_y_b = vertex_y[seg + 1];
 
             for z in z0..=z1 {
                 for x in x0..=x1 {
                     let px = x as f64 + 0.5;
                     let pz = z as f64 + 0.5;
                     let d = dist_point_to_segment(px, pz, ax, az, bx, bz);
-                    if d > outer_w {
+                    if d > scan_w {
                         continue;
                     }
 
                     let t = (((px - ax) * ux + (pz - az) * uz) / seg_len).clamp(0.0, 1.0);
                     let s_global = cum_len[seg] + t * seg_len;
                     let g_t = if total_len > 1e-4 { (s_global / total_len).clamp(0.0, 1.0) } else { 0.0 };
-                    let interp_y = (deck_y_a as f64 + (deck_y_b - deck_y_a) as f64 * t).round() as i32;
+                    let interp_y = (deck_y_a + (deck_y_b - deck_y_a) * t).round() as i32;
                     let local_surf = world.get_surface_y(x, z);
+                    let local_top_nm = world.block_name(world.get_block_id(x, local_surf, z));
+                    let is_untagged_water_crossing = !is_active_bridge
+                        && cfg.roads.bridges
+                        && d <= outer_w
+                        && local_top_nm.contains("water");
 
-                    // Seamless road & bridge elevation profile:
-                    // - Bridges start & end FLUSH (+0) with the connecting road, easing gently over water!
-                    // - Highways smoothly grade toward centerline without harsh 2-block cliffs.
+                    // Seamless road, bridge & auto-culvert elevation profile:
                     let road_y = if is_active_bridge {
                         let base_line = bridge_y_start as f64 + (bridge_y_end - bridge_y_start) as f64 * g_t;
                         let arch = if bridge_arch_h > 0.0 && ramp_len > 0.5 {
@@ -305,24 +316,55 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                         } else {
                             0.0
                         };
-                        let deck_f = base_line + arch;
-                        let deck_i = deck_f.round() as i32;
-                        // Never sink under local land bank at bridge approaches
+                        let deck_i = (base_line + arch).round() as i32;
                         if s_global < 2.0 || (total_len - s_global) < 2.0 {
                             local_surf
                         } else {
                             deck_i
                         }
-                    } else if is_highway && (interp_y - local_surf).abs() <= 3 {
+                    } else if is_untagged_water_crossing {
+                        // Automatically bridge untagged stream/river crossings +1 above water (keeps river flowing underneath!)
+                        local_surf + 1
+                    } else if is_highway && (interp_y - local_surf).abs() <= 4 {
                         interp_y
-                    } else if is_major && (interp_y - local_surf).abs() <= 2 {
+                    } else if is_major && (interp_y - local_surf).abs() <= 3 {
                         ((interp_y + local_surf) as f64 * 0.5).round() as i32
+                    } else if is_paved_street && (interp_y - local_surf).abs() <= 1 {
+                        interp_y
                     } else {
                         local_surf
                     };
 
-                    // Fill embankment beneath graded road deck so roads NEVER float over slopes!
-                    if !is_active_bridge && road_y > local_surf {
+                    // Outer natural embankment/cut bevel (eliminates harsh 2-3 block vertical cliffs beside graded roads!)
+                    if d > outer_w {
+                        if !is_active_bridge
+                            && !is_untagged_water_crossing
+                            && !local_top_nm.contains("water")
+                            && !road_deck_mask[z as usize * world.width + x as usize]
+                            && (road_y - local_surf).abs() >= 2
+                        {
+                            let bt = ((d - outer_w) / bevel_w.max(0.5)).clamp(0.0, 1.0);
+                            let target_y = (road_y as f64 + (local_surf - road_y) as f64 * bt).round() as i32;
+                            if target_y > local_surf {
+                                for fy in local_surf..target_y {
+                                    world.set_block_id(x, fy, z, embankment_dirt_id);
+                                }
+                                world.set_block_id(x, target_y, z, grass_bevel_id);
+                                world.set_surface_y(x, z, target_y);
+                            } else if target_y < local_surf && world.get_block_id(x, local_surf + 1, z) == 0 {
+                                for fy in (target_y + 1)..=local_surf {
+                                    world.set_block_id(x, fy, z, air_id);
+                                }
+                                world.set_block_id(x, target_y, z, grass_bevel_id);
+                                world.set_surface_y(x, z, target_y);
+                            }
+                        }
+                        continue;
+                    }
+
+                    // Fill embankment beneath graded road deck so roads NEVER float over dry slopes
+                    // (skip water cells so untagged culverts keep water flowing underneath!)
+                    if !is_active_bridge && !is_untagged_water_crossing && road_y > local_surf {
                         let fill_bid = if is_unpaved { embankment_dirt_id } else { andesite_id };
                         for fy in local_surf..road_y {
                             world.set_block_id(x, fy, z, fill_bid);
@@ -330,7 +372,7 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                     }
 
                     // Ensure solid support underneath road bed (prevents hollow air gaps on steep ledges)
-                    if !is_active_bridge && world.get_block_id(x, road_y - 1, z) == 0 {
+                    if !is_active_bridge && !is_untagged_water_crossing && world.get_block_id(x, road_y - 1, z) == 0 {
                         let base_fill = if is_unpaved { embankment_dirt_id } else { andesite_id };
                         world.set_block_id(x, road_y - 1, z, base_fill);
                     }
@@ -510,7 +552,7 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                         };
 
                         world.set_block_id(x, road_y, z, bid);
-                        if !is_active_bridge {
+                        if !is_active_bridge && !is_untagged_water_crossing {
                             world.set_surface_y(x, z, road_y);
                         }
                         if is_paved_street || matches!(style, RoadStyle::Gravel | RoadStyle::Dirt | RoadStyle::Sand) {
@@ -522,6 +564,12 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                             for cy in (road_y + 1)..=(road_y + clear_h) {
                                 world.set_block_id(x, cy, z, air_id);
                             }
+                        }
+
+                        // Untagged stream/river culvert parapet along edges
+                        if is_untagged_water_crossing && d >= half_w - 0.65 {
+                            world.set_block_id(x, road_y + 1, z, guardrail_id);
+                            bridge_rail_cells.insert((x, road_y + 1, z));
                         }
 
                         // Bridge deck underside, connected stone-wall parapets (NOT blocking road ends!) & deep piers
@@ -546,7 +594,10 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                             }
                         }
                     } else if has_shoulder && d <= half_w + shoulder_w {
-                        // Gravel/stone highway shoulder (with guardrails on steep drops!) or natural dirt verge on gravel/dirt roads
+                        // NEVER overwrite an intersecting side street's road deck with a highway shoulder/guardrail!
+                        if road_deck_mask[z as usize * world.width + x as usize] {
+                            continue;
+                        }
                         let h = hash2d(x, z, cfg.seed);
                         let sh_bid = if is_highway {
                             if h % 3 == 0 { andesite_id } else { gravel_id }
@@ -556,7 +607,7 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                             if h % 2 == 0 { dirt_path_id } else { dirt_id }
                         };
                         world.set_block_id(x, road_y, z, sh_bid);
-                        if !is_active_bridge {
+                        if !is_active_bridge && !is_untagged_water_crossing {
                             world.set_surface_y(x, z, road_y);
                         }
                         for cy in (road_y + 1)..=(road_y + 3) {
@@ -567,9 +618,14 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                             bridge_rail_cells.insert((x, road_y + 1, z));
                         }
                     } else if has_sidewalk {
+                        // CRITICAL: NEVER overwrite an intersecting road's asphalt deck with a sidewalk or curb!
+                        // Keeps T-junctions & 4-way intersections 100% open continuous asphalt!
+                        if road_deck_mask[z as usize * world.width + x as usize] {
+                            continue;
+                        }
                         let is_curb = cfg.roads.curbs && d <= half_w + 0.65;
                         world.set_block_id(x, road_y, z, if is_curb { curb_id } else { sidewalk_id });
-                        if !is_active_bridge {
+                        if !is_active_bridge && !is_untagged_water_crossing {
                             world.set_surface_y(x, z, road_y);
                         }
                         for cy in (road_y + 1)..=(road_y + 3) {

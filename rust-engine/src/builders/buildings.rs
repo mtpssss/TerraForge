@@ -1078,6 +1078,7 @@ fn poi_category_ru(cat: &str) -> &'static str {
     }
 }
 
+#[allow(dead_code)]
 fn truncate_sign(s: &str, max_chars: usize) -> String {
     let mut chars = s.trim().chars();
     let out: String = chars.by_ref().take(max_chars).collect();
@@ -1115,6 +1116,7 @@ fn format_street_full(s: &str) -> String {
     t.to_string()
 }
 
+#[allow(dead_code)]
 fn format_street_sign(s: &str) -> String {
     truncate_sign(&format_street_full(s), 15)
 }
@@ -1739,6 +1741,107 @@ pub fn build_buildings(
         let cz_f = (z0 + z1) as f64 * 0.5;
         let half_span_x = ((x1 - x0) as f64 * 0.5).max(1.0);
         let half_span_z = ((z1 - z0) as f64 * 0.5).max(1.0);
+
+        // Precompute Chamfer Distance Transform (medial-axis skeleton!) + PCA principal orientation
+        // so L-shaped, U-shaped, T-shaped, courtyard & 45°-rotated buildings get TRUE symmetric
+        // architectural hipped & angled gabled roofs with ZERO wall-to-roof gaps!
+        let mut dt_grid = vec![0.0f32; fw * fl];
+        for lz in 0..fl {
+            for lx in 0..fw {
+                let wx = x0 + lx as i32;
+                let wz = z0 + lz as i32;
+                let idx = lz * fw + lx;
+                if !inside[idx] {
+                    dt_grid[idx] = 0.0;
+                } else {
+                    let edge8 = !is_in(wx - 1, wz)
+                        || !is_in(wx + 1, wz)
+                        || !is_in(wx, wz - 1)
+                        || !is_in(wx, wz + 1)
+                        || !is_in(wx - 1, wz - 1)
+                        || !is_in(wx + 1, wz - 1)
+                        || !is_in(wx - 1, wz + 1)
+                        || !is_in(wx + 1, wz + 1);
+                    dt_grid[idx] = if edge8 { 0.0 } else { 1_000_000.0 };
+                }
+            }
+        }
+        for lz in 0..fl {
+            for lx in 0..fw {
+                let idx = lz * fw + lx;
+                let mut best = dt_grid[idx];
+                if best == 0.0 {
+                    continue;
+                }
+                if lx > 0 {
+                    best = best.min(dt_grid[idx - 1] + 1.0);
+                }
+                if lz > 0 {
+                    best = best.min(dt_grid[idx - fw] + 1.0);
+                    if lx > 0 {
+                        best = best.min(dt_grid[idx - fw - 1] + 1.4142);
+                    }
+                    if lx + 1 < fw {
+                        best = best.min(dt_grid[idx - fw + 1] + 1.4142);
+                    }
+                }
+                dt_grid[idx] = best;
+            }
+        }
+        let mut max_dt = 1.0f32;
+        for lz in (0..fl).rev() {
+            for lx in (0..fw).rev() {
+                let idx = lz * fw + lx;
+                let mut best = dt_grid[idx];
+                if best > 0.0 {
+                    if lx + 1 < fw {
+                        best = best.min(dt_grid[idx + 1] + 1.0);
+                    }
+                    if lz + 1 < fl {
+                        best = best.min(dt_grid[idx + fw] + 1.0);
+                        if lx + 1 < fw {
+                            best = best.min(dt_grid[idx + fw + 1] + 1.4142);
+                        }
+                        if lx > 0 {
+                            best = best.min(dt_grid[idx + fw - 1] + 1.4142);
+                        }
+                    }
+                    dt_grid[idx] = best;
+                    if best > max_dt {
+                        max_dt = best;
+                    }
+                }
+            }
+        }
+
+        let fp_n = footprint.len().max(1) as f64;
+        let pca_cx = footprint.iter().map(|&(px, _)| px as f64).sum::<f64>() / fp_n;
+        let pca_cz = footprint.iter().map(|&(_, pz)| pz as f64).sum::<f64>() / fp_n;
+        let mut cov_xx = 0.0f64;
+        let mut cov_zz = 0.0f64;
+        let mut cov_xz = 0.0f64;
+        for &(px, pz) in &footprint {
+            let dxp = px as f64 - pca_cx;
+            let dzp = pz as f64 - pca_cz;
+            cov_xx += dxp * dxp;
+            cov_zz += dzp * dzp;
+            cov_xz += dxp * dzp;
+        }
+        let pca_theta = 0.5 * (2.0 * cov_xz).atan2(cov_xx - cov_zz);
+        let pca_ux = pca_theta.cos();
+        let pca_uz = pca_theta.sin();
+        let pca_nx = -pca_uz;
+        let pca_nz = pca_ux;
+        let mut pca_hu = 1.0f64;
+        let mut pca_hv = 1.0f64;
+        for &(px, pz) in &footprint {
+            let dxp = px as f64 - pca_cx;
+            let dzp = pz as f64 - pca_cz;
+            pca_hu = pca_hu.max((dxp * pca_ux + dzp * pca_uz).abs());
+            pca_hv = pca_hv.max((dxp * pca_nx + dzp * pca_nz).abs());
+        }
+        let obb_solidity = fp_n / ((2.0 * pca_hu + 1.0) * (2.0 * pca_hv + 1.0)).max(1.0);
+        let is_compact_rect_roof = obb_solidity >= 0.68 && b.holes.is_empty();
 
         let is_straight_wall = |px: i32, pz: i32, dnx: i32, dnz: i32| -> bool {
             let tx = -dnz;
@@ -2530,6 +2633,13 @@ pub fn build_buildings(
                 let room_id = (rx / room_span) * 31 + (rz / room_span) * 17 + (b.id as i32);
 
                 let total_floors_bldg_int = (wall_h / level_h.max(1)).max(1);
+                let floor_builds_stair_up = |f_idx: i32| -> bool {
+                    let next_base = (f_idx + 1) * level_h;
+                    let next_floor_is_full_room =
+                        (f_idx + 1) < total_floors_bldg_int && (next_base + level_h <= top_y - start_y + 1);
+                    next_floor_is_full_room
+                        || (has_rooftop_exit && is_pod_stair && f_idx == est_floors_built - 1)
+                };
                 for y in start_y..=top_y {
                     let rel_y = y - start_y;
                     let floor_idx = rel_y / level_h;
@@ -2540,8 +2650,8 @@ pub fn build_buildings(
                         || (floor_idx * level_h + level_h > top_y - start_y + 1);
 
                     if rel_y == 0 || in_floor_y == 0 {
-                        // Safe staircase opening (only open directly above rising steps; solid landing everywhere else!)
-                        if is_stair_col && floor_idx > 0 {
+                        // Safe staircase opening ONLY when the floor below actually builds a flight up to this level!
+                        if is_stair_col && floor_idx > 0 && floor_builds_stair_up(floor_idx - 1) {
                             world.set_block_id(x, y, z, air_id);
                         } else if is_pod_elevator_shaft {
                             // Solid safe elevator cab floor at EVERY level (ZERO lethal death pits!)
@@ -2586,12 +2696,21 @@ pub fn build_buildings(
                             let half = if in_floor_y == 1 { "lower" } else { "upper" };
                             let edoor = format!("minecraft:dark_oak_door[facing={pod_door_facing},half={half},hinge=left]");
                             world.set_block(x, y, z, &edoor);
+                            if in_floor_y == 1 {
+                                let (edx, edz) = match pod_door_facing {
+                                    "north" => (0, -1),
+                                    "south" => (0, 1),
+                                    "east" => (1, 0),
+                                    _ => (-1, 0),
+                                };
+                                placed_doors.push((x, y, z, edx, edz, elevator_frame_id));
+                            }
                         } else {
                             world.set_block_id(x, y, z, elevator_frame_id);
                         }
                     } else if is_pod_elevator_door && in_floor_y >= 3 {
                         world.set_block_id(x, y, z, elevator_frame_id);
-                    } else if is_stair_col && (floor_idx * level_h + level_h <= top_y - start_y || (has_rooftop_exit && is_pod_stair && floor_idx == est_floors_built - 1)) {
+                    } else if is_stair_col && floor_builds_stair_up(floor_idx) {
                         // Solid masonry riser ONLY on ground floor (floor_idx == 0); upper flights stay open-stringer
                         // so stacked flights NEVER brick up the headroom tunnel of the staircase directly below!
                         if in_floor_y == stair_step + 1 {
@@ -2787,29 +2906,40 @@ pub fn build_buildings(
             if cfg.buildings.roof_shapes && footprint.len() >= 4 {
                 let dx = (x as f64 - cx_f).abs() / half_span_x;
                 let dz = (z as f64 - cz_f).abs() / half_span_z;
-                let raw_rh = ((b.roof_height_m.max(4.4) / scale).round() as i32).clamp(3, 14);
-                let max_prop_rh = ((fw.min(fl) as i32) / 2).clamp(2, 10);
+                let wing_half_span = (max_dt as i32 + 1).clamp(2, 11);
+                let raw_rh = ((b.roof_height_m.max(4.4) / scale).round() as i32).clamp(2, 12);
                 let rh = if fw <= 7 || fl <= 7 || area_m2 < 72.0 {
                     raw_rh.min(3).max(2)
                 } else {
-                    raw_rh.min(max_prop_rh)
+                    raw_rh.min(wing_half_span)
                 };
 
-                // Helper: compute exact height offset at any column for gap-free pitched slope sealing
+                // Helper: compute exact height offset at any column using Distance-Transform Skeleton
+                // (for hipped/pyramidal & L/U/T/courtyard wings) + PCA-rotated minor axis (for compact gabled houses)!
+                let dt_at = |px: i32, pz: i32| -> f64 {
+                    if !is_in(px, pz) {
+                        return 0.0;
+                    }
+                    let idx = (pz - z0) as usize * fw + (px - x0) as usize;
+                    ((dt_grid[idx] + 0.85) / (max_dt + 0.85)) as f64
+                };
                 let roof_extra_at = |px: i32, pz: i32| -> i32 {
-                    let pdx = (px as f64 - cx_f).abs() / half_span_x;
-                    let pdz = (pz as f64 - cz_f).abs() / half_span_z;
+                    if !is_in(px, pz) {
+                        return 0;
+                    }
                     match resolved_roof.as_str() {
-                        "gabled" => {
-                            let along_x = half_span_x >= half_span_z;
-                            let d = if along_x { pdz } else { pdx };
-                            ((1.0 - d).max(0.0) * rh as f64).round() as i32
+                        "gabled" if is_compact_rect_roof => {
+                            let dxp = px as f64 - pca_cx;
+                            let dzp = pz as f64 - pca_cz;
+                            let pv = (dxp * pca_nx + dzp * pca_nz).abs() / pca_hv.max(1.0);
+                            ((1.0 - pv).clamp(0.0, 1.0) * rh as f64).round() as i32
                         }
-                        "hipped" | "pyramidal" => {
-                            let d = pdx.max(pdz);
-                            ((1.0 - d).max(0.0) * rh as f64).round() as i32
+                        "gabled" | "hipped" | "pyramidal" => {
+                            (dt_at(px, pz).clamp(0.0, 1.0) * rh as f64).round() as i32
                         }
                         "dome" => {
+                            let pdx = (px as f64 - cx_f).abs() / half_span_x;
+                            let pdz = (pz as f64 - cz_f).abs() / half_span_z;
                             let r2 = pdx * pdx + pdz * pdz;
                             ((1.0 - r2).max(0.0).sqrt() * rh as f64).round() as i32
                         }
@@ -3189,6 +3319,7 @@ pub fn build_buildings(
                                     world.set_block(bx, roof_y + 1, bz, &d_lo);
                                     world.set_block(bx, roof_y + 2, bz, &d_hi);
                                     world.set_block_id(bx, roof_y + 3, bz, wall_accent_id);
+                                    placed_doors.push((bx, roof_y + 1, bz, tx, tz, plinth_id));
                                     // Guarantee clear flat walkway right outside the roof door
                                     let out_x = bx + tx;
                                     let out_z = bz + tz;
@@ -3428,6 +3559,22 @@ pub fn build_buildings(
                 let up_base = up.split('[').next().unwrap_or(up);
                 if up_base.ends_with("_door") {
                     world.set_block_id(x, y + 1, z, fallback_wall_id);
+                }
+            }
+        } else {
+            // Protect solid door jambs against neighbor-building glass overlaps!
+            let tx = -dz;
+            let tz = dx;
+            for side in [-1i32, 1i32] {
+                let jx = x + tx * side;
+                let jz = z + tz * side;
+                for jy in [y, y + 1] {
+                    if world.in_bounds(jx, jy, jz) {
+                        let jnm = world.block_name(world.get_block_id(jx, jy, jz));
+                        if jnm.contains("glass") {
+                            world.set_block_id(jx, jy, jz, fallback_wall_id);
+                        }
+                    }
                 }
             }
         }

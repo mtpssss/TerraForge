@@ -71,8 +71,28 @@ pub fn build_terrain(
     let podzol_id = world.intern_block("minecraft:podzol");
     let coarse_dirt_id = world.intern_block("minecraft:coarse_dirt");
 
-    let max_y = cfg.elevation.max_height_y.clamp(80, 318);
+    // Precompute near-building halo (~3.5m around OSM buildings) so satellite parallax roof glare
+    // (bright red/blue/cyan/white metal roofs offset by 2-3m) NEVER paints red/blue blotches onto lawns!
     let scale_m = cfg.scale_meters_per_block.max(0.25);
+    let halo_pad = (3.5 / scale_m).ceil().clamp(1.0, 5.0) as i32;
+    let mut near_building = vec![false; w * l];
+    for b in &osm.buildings {
+        let (bmin_x, bmin_z, bmax_x, bmax_z) = polygon_bbox(&b.polygon);
+        let bx0 = (bmin_x.floor() as i32 - halo_pad).max(0);
+        let bz0 = (bmin_z.floor() as i32 - halo_pad).max(0);
+        let bx1 = (bmax_x.ceil() as i32 + halo_pad).min(w as i32 - 1);
+        let bz1 = (bmax_z.ceil() as i32 + halo_pad).min(l as i32 - 1);
+        if bx1 < bx0 || bz1 < bz0 {
+            continue;
+        }
+        for zz in (bz0 as usize)..=(bz1 as usize) {
+            for xx in (bx0 as usize)..=(bx1 as usize) {
+                near_building[zz * w + xx] = true;
+            }
+        }
+    }
+
+    let max_y = cfg.elevation.max_height_y.clamp(80, 318);
     // Preserve readable hills/valleys on large scaled-down maps (1:1 stays exact 1:1;
     // at 1:2..1:10 compress relief gently with scale^0.62 instead of crushing hills flat!).
     let vert_div = if scale_m > 1.25 {
@@ -142,8 +162,25 @@ pub fn build_terrain(
                         }
                     } else {
                         let matched = nearest_block(GROUND_PALETTE, rgb[0], rgb[1], rgb[2]);
+                        // Suppress satellite roof-color parallax bleed immediately around OSM buildings
+                        let is_roof_bleed = near_building[idx]
+                            && matches!(
+                                matched,
+                                "minecraft:terracotta"
+                                    | "minecraft:brown_terracotta"
+                                    | "minecraft:white_concrete"
+                                    | "minecraft:light_gray_concrete"
+                                    | "minecraft:calcite"
+                                    | "minecraft:red_sand"
+                            );
                         // Never paint deep black/charcoal/mud blotches from aerial shadows on dry terrain
-                        if matches!(
+                        if is_roof_bleed {
+                            if green_bias >= -6 {
+                                if h % 6 == 0 { moss_id } else { grass_id }
+                            } else {
+                                world.intern_block("minecraft:andesite")
+                            }
+                        } else if matches!(
                             matched,
                             "minecraft:mud"
                                 | "minecraft:deepslate"
@@ -242,8 +279,15 @@ pub fn build_terrain(
     let sandstone_id = world.intern_block("minecraft:sandstone");
     let stone_bricks_id = world.intern_block("minecraft:stone_bricks");
     let polished_andesite_id = world.intern_block("minecraft:polished_andesite");
+    let farmland_wet_id = world.intern_block("minecraft:farmland[moisture=7]");
     let wheat_id = world.intern_block("minecraft:wheat[age=7]");
+    let carrots_id = world.intern_block("minecraft:carrots[age=7]");
+    let potatoes_id = world.intern_block("minecraft:potatoes[age=7]");
+    let beetroots_id = world.intern_block("minecraft:beetroots[age=3]");
+    let hay_id = world.intern_block("minecraft:hay_block[axis=y]");
+    let water_id = world.intern_block("minecraft:water");
     let white_conc = world.intern_block("minecraft:white_concrete");
+    let air_id = 0u16;
 
     // Apply OSM landuse surface overrides with natural multi-block texture variation
     for lu_idx in lu_indices {
@@ -253,13 +297,16 @@ pub fn build_terrain(
         let z0 = (min_z.floor() as i32).max(0);
         let x1 = (max_x.ceil() as i32).min(w as i32 - 1);
         let z1 = (max_z.ceil() as i32).min(l as i32 - 1);
+        if x1 < x0 || z1 < z0 {
+            continue;
+        }
 
         let (block_name, biome_name) = match lu.kind.as_str() {
             "forest" | "wood" => ("minecraft:grass_block", Some("minecraft:forest")),
             "park" | "garden" | "meadow" | "grass" | "grassland" => {
                 ("minecraft:grass_block", Some("minecraft:meadow"))
             }
-            "farmland" => ("minecraft:farmland", Some("minecraft:plains")),
+            "farmland" => ("minecraft:farmland[moisture=7]", Some("minecraft:plains")),
             "sand" | "beach" => ("minecraft:sand", Some("minecraft:beach")),
             "bare_rock" | "scree" | "quarry" => ("minecraft:andesite", Some("minecraft:stony_peaks")),
             "parking" => ("minecraft:gray_concrete", None),
@@ -275,6 +322,100 @@ pub fn build_terrain(
 
         let bid = world.intern_block(block_name);
 
+        // PCA-oriented flat sports pitches (soccer/football/basketball fields aligned to real Earth angle!)
+        if lu.kind == "pitch" {
+            let mut pts: Vec<(i32, i32, i32)> = Vec::new();
+            for z in z0..=z1 {
+                for x in x0..=x1 {
+                    if point_in_polygon(x as f64 + 0.5, z as f64 + 0.5, &lu.polygon) {
+                        pts.push((x, z, world.get_surface_y(x, z)));
+                    }
+                }
+            }
+            if pts.len() >= 12 {
+                let mut ys: Vec<i32> = pts.iter().map(|p| p.2).collect();
+                ys.sort_unstable();
+                let flat_y = ys[ys.len() / 2];
+                let n_f = pts.len() as f64;
+                let cx = pts.iter().map(|p| p.0 as f64 + 0.5).sum::<f64>() / n_f;
+                let cz = pts.iter().map(|p| p.1 as f64 + 0.5).sum::<f64>() / n_f;
+                let mut cxx = 0.0;
+                let mut czz = 0.0;
+                let mut cxz = 0.0;
+                for &(px, pz, _) in &pts {
+                    let dx = px as f64 + 0.5 - cx;
+                    let dz = pz as f64 + 0.5 - cz;
+                    cxx += dx * dx;
+                    czz += dz * dz;
+                    cxz += dx * dz;
+                }
+                let theta = 0.5 * (2.0 * cxz).atan2(cxx - czz);
+                let ux = theta.cos();
+                let uz = theta.sin();
+                let nx = -uz;
+                let nz = ux;
+                let mut max_u = 1.0f64;
+                let mut max_v = 1.0f64;
+                for &(px, pz, _) in &pts {
+                    let dx = px as f64 + 0.5 - cx;
+                    let dz = pz as f64 + 0.5 - cz;
+                    max_u = max_u.max((dx * ux + dz * uz).abs());
+                    max_v = max_v.max((dx * nx + dz * nz).abs());
+                }
+                let green_alt = world.intern_block("minecraft:green_concrete");
+                let span_diff = ys.last().copied().unwrap_or(flat_y) - ys.first().copied().unwrap_or(flat_y);
+                let level_pitch = span_diff <= 4;
+
+                for &(x, z, orig_sy) in &pts {
+                    let py = if level_pitch {
+                        if flat_y > orig_sy {
+                            for fy in orig_sy..flat_y {
+                                world.set_block_id(x, fy, z, dirt_id);
+                            }
+                        } else if flat_y < orig_sy {
+                            for fy in (flat_y + 1)..=(orig_sy + 2) {
+                                world.set_block_id(x, fy, z, air_id);
+                            }
+                        }
+                        world.set_surface_y(x, z, flat_y);
+                        flat_y
+                    } else {
+                        orig_sy
+                    };
+                    let dx = x as f64 + 0.5 - cx;
+                    let dz = z as f64 + 0.5 - cz;
+                    let u = dx * ux + dz * uz;
+                    let v = dx * nx + dz * nz;
+                    let is_border = (max_u - u.abs()).abs() < 0.75 && v.abs() <= max_v - 0.3
+                        || (max_v - v.abs()).abs() < 0.75 && u.abs() <= max_u - 0.3;
+                    let is_midline = max_u >= 8.0 && u.abs() < 0.52 && v.abs() <= max_v - 0.5;
+                    let r_center = (u * u + v * v).sqrt();
+                    let circle_r = (max_v * 0.28).clamp(2.2, 5.5);
+                    let is_circle = max_u >= 10.0 && max_v >= 6.0 && (r_center - circle_r).abs() < 0.52;
+                    let mowed_stripe = ((u / 3.0).floor() as i32).rem_euclid(2) == 0;
+                    let turf = if mowed_stripe { bid } else { green_alt };
+                    let out_b = if cfg.details.sports_pitches && (is_border || is_midline || is_circle) {
+                        white_conc
+                    } else {
+                        turf
+                    };
+                    world.set_block_id(x, py, z, out_b);
+                }
+                continue;
+            }
+        }
+
+        // Per-field crop selection & furrow angle so agricultural landscapes look rich & authentic!
+        let field_hash = hash2d(x0, z0, cfg.seed.wrapping_add(lu_idx as u64 * 7919));
+        let field_crop_id = match field_hash % 6 {
+            0 | 1 => wheat_id,
+            2 => carrots_id,
+            3 => potatoes_id,
+            4 => beetroots_id,
+            _ => wheat_id,
+        };
+        let furrow_along_x = (field_hash >> 4) % 2 == 0;
+
         for z in z0..=z1 {
             for x in x0..=x1 {
                 if !point_in_polygon(x as f64 + 0.5, z as f64 + 0.5, &lu.polygon) {
@@ -283,18 +424,12 @@ pub fn build_terrain(
                 let sy = world.get_surface_y(x, z);
                 let h = hash2d(x, z, cfg.seed);
 
-                // Sports pitch painted lines
-                if lu.kind == "pitch" && cfg.details.sports_pitches {
-                    let is_edge = (x == x0 + 1 || x == x1 - 1 || z == z0 + 1 || z == z1 - 1)
-                        || (z == (z0 + z1) / 2);
-                    world.set_block_id(x, sy, z, if is_edge { white_conc } else { bid });
-                    continue;
-                }
-
-                // Parking lot painted stalls
+                // Clean parking lot with driving aisles & stalls
                 if lu.kind == "parking" && cfg.details.parking_lots {
-                    let is_line = (x % 4 == 0) && (z % 10 < 6);
-                    world.set_block_id(x, sy, z, if is_line { white_conc } else { bid });
+                    let in_row = z.rem_euclid(11) < 4 || (z.rem_euclid(11) >= 7 && z.rem_euclid(11) < 11);
+                    let is_stall_line = in_row && x.rem_euclid(4) == 0 && x > x0 + 1 && x < x1 - 1 && z > z0 + 1 && z < z1 - 1;
+                    let asphalt_var = if h % 9 == 0 { polished_andesite_id } else { bid };
+                    world.set_block_id(x, sy, z, if is_stall_line { white_conc } else { asphalt_var });
                     continue;
                 }
 
@@ -330,16 +465,31 @@ pub fn build_terrain(
                     "industrial" | "construction" => {
                         if h % 4 == 0 { andesite_id } else if h % 7 == 0 { coarse_dirt_id } else { bid }
                     }
+                    "farmland" => farmland_wet_id,
                     _ => bid,
                 };
                 world.set_block_id(x, sy, z, varied_bid);
 
-                // Farmland crops
+                // Farmland crops — NEVER place uncontained water on sloped hills (zero hillside floods!)
                 if lu.kind == "farmland" && cfg.vegetation.crop_farmland {
-                    if x % 8 == 0 {
-                        world.set_block(x, sy, z, "minecraft:water");
-                    } else if h % 2 == 0 {
-                        world.set_block_id(x, sy + 1, z, wheat_id);
+                    let coord = if furrow_along_x { z } else { x };
+                    let flat_basin = x > 0
+                        && z > 0
+                        && (x as usize) + 1 < w
+                        && (z as usize) + 1 < l
+                        && world.get_surface_y(x - 1, z) >= sy
+                        && world.get_surface_y(x + 1, z) >= sy
+                        && world.get_surface_y(x, z - 1) >= sy
+                        && world.get_surface_y(x, z + 1) >= sy;
+                    if coord.rem_euclid(9) == 0 && (x + z).rem_euclid(9) == 0 && flat_basin {
+                        world.set_block_id(x, sy, z, water_id);
+                    } else if coord.rem_euclid(7) == 3 {
+                        // Tractor / walking furrow strip
+                        if h % 160 == 0 && field_crop_id == wheat_id {
+                            world.set_block_id(x, sy + 1, z, hay_id);
+                        }
+                    } else if h % 7 != 0 {
+                        world.set_block_id(x, sy + 1, z, field_crop_id);
                     }
                 }
 

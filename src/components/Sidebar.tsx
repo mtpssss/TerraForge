@@ -10,6 +10,7 @@ import {
   PanelLeftOpen,
   Play,
   Cpu,
+  Flame,
 } from 'lucide-react';
 import { NavTab } from '../types';
 import { RollingNumber } from './RollingNumber';
@@ -23,16 +24,22 @@ interface SidebarProps {
   estimatedLength: number;
   estimatedChunks: number;
   areaKm2: number;
+  scaleMetersPerBlock: number;
+  mcVersion: string;
+  generationMode: 'standard' | 'full';
+  postWarEnabled: boolean;
+  excludedBlocksCount: number;
+  hasPreview: boolean;
   onGenerate: () => void;
   generating: boolean;
 }
 
-const NAV_ITEMS: { id: NavTab; label: string; sub: string; icon: React.ElementType }[] = [
-  { id: 'map', label: 'Карта мира', sub: 'Выбор области', icon: Map },
-  { id: 'settings', label: 'Настройки', sub: 'Детализация', icon: SlidersHorizontal },
-  { id: 'blocks', label: 'Блоки', sub: 'Фильтр палитры', icon: Grid3x3 },
-  { id: 'presets', label: 'Локации', sub: 'Готовые места', icon: Compass },
-  { id: 'preview', label: 'Превью', sub: 'Результат', icon: Box },
+const NAV_ITEMS: { id: NavTab; label: string; sub: string; shortcut: string; icon: React.ElementType }[] = [
+  { id: 'map', label: 'Карта мира', sub: 'Выбор области', shortcut: '1', icon: Map },
+  { id: 'settings', label: 'Настройки', sub: 'Детализация', shortcut: '2', icon: SlidersHorizontal },
+  { id: 'blocks', label: 'Блоки', sub: 'Фильтр палитры', shortcut: '3', icon: Grid3x3 },
+  { id: 'presets', label: 'Локации', sub: 'Готовые места', shortcut: '4', icon: Compass },
+  { id: 'preview', label: 'Превью', sub: 'Инспектор мира', shortcut: '5', icon: Box },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -44,12 +51,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
   estimatedLength,
   estimatedChunks,
   areaKm2,
+  scaleMetersPerBlock,
+  mcVersion,
+  generationMode,
+  postWarEnabled,
+  excludedBlocksCount,
+  hasPreview,
   onGenerate,
   generating,
 }) => {
+  const estSeconds = Math.max(
+    4,
+    Math.round((estimatedChunks / (generationMode === 'full' ? 175 : 260)) + 4),
+  );
+  const loadLabel =
+    estimatedChunks > 8000
+      ? 'Мегаполис'
+      : estimatedChunks > 3200
+      ? 'Крупная'
+      : estimatedChunks > 900
+      ? 'Средняя'
+      : 'Быстрая';
+
   return (
     <motion.aside
-      animate={{ width: collapsed ? 76 : 264 }}
+      animate={{ width: collapsed ? 76 : 268 }}
       transition={{ type: 'spring', stiffness: 320, damping: 32 }}
       className="relative z-20 h-full shrink-0 border-r border-[var(--color-border-primary)] glass flex flex-col justify-between p-3"
     >
@@ -74,10 +100,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
+            const badge =
+              item.id === 'blocks' && excludedBlocksCount > 0
+                ? String(excludedBlocksCount)
+                : item.id === 'preview' && hasPreview
+                ? '•'
+                : null;
             return (
               <button
                 key={item.id}
                 type="button"
+                title={collapsed ? `${item.label} (Ctrl+${item.shortcut})` : `Ctrl+${item.shortcut}`}
                 onClick={() => onSelectTab(item.id)}
                 className={`relative w-full h-11 rounded-xl flex items-center gap-3 px-3 transition-colors ${
                   active ? 'text-ink-inverse' : 'text-ink-secondary hover:text-ink-primary hover:bg-tertiary/45'
@@ -94,15 +127,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <Icon size={17} />
                 </span>
                 {!collapsed && (
-                  <div className="relative z-10 text-left min-w-0 leading-tight">
-                    <div className="text-[13px] font-medium truncate">{item.label}</div>
-                    <div
-                      className={`text-[10px] truncate ${
-                        active ? 'opacity-70' : 'text-ink-muted'
-                      }`}
-                    >
-                      {item.sub}
+                  <div className="relative z-10 flex-1 flex items-center justify-between min-w-0">
+                    <div className="text-left min-w-0 leading-tight">
+                      <div className="text-[13px] font-medium truncate">{item.label}</div>
+                      <div
+                        className={`text-[10px] truncate ${
+                          active ? 'opacity-70' : 'text-ink-muted'
+                        }`}
+                      >
+                        {item.sub}
+                      </div>
                     </div>
+                    {badge ? (
+                      <span
+                        className={`ml-2 px-1.5 py-0.5 rounded-md font-mono text-[10px] tabular-nums ${
+                          active
+                            ? 'bg-black/20 text-ink-inverse'
+                            : 'bg-tertiary text-ink-secondary'
+                        }`}
+                      >
+                        {badge}
+                      </span>
+                    ) : (
+                      <span
+                        className={`ml-2 font-mono text-[9px] ${
+                          active ? 'opacity-55' : 'text-ink-muted opacity-60'
+                        }`}
+                      >
+                        ^{item.shortcut}
+                      </span>
+                    )}
                   </div>
                 )}
               </button>
@@ -114,12 +168,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Bottom telemetry & generate CTA */}
       <div className="space-y-3">
         {!collapsed && (
-          <div className="rounded-xl p-3 bg-tertiary/55 border border-[var(--color-border-primary)] space-y-2">
+          <div className="rounded-xl p-3 bg-tertiary/55 border border-[var(--color-border-primary)] space-y-2.5">
             <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-ink-muted">
               <span className="flex items-center gap-1.5">
                 <Cpu size={11} /> Оценка мира
               </span>
-              <span>Anvil .mca</span>
+              <span className="px-1.5 py-0.5 rounded bg-primary/60 text-ink-secondary">
+                {loadLabel} · ~{estSeconds}с
+              </span>
             </div>
             <div className="grid grid-cols-2 gap-2 pt-0.5">
               <div>
@@ -147,6 +203,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   className="text-[13px] font-medium text-ink-primary"
                 />
               </div>
+            </div>
+            <div className="pt-2 border-t border-[var(--color-border-primary)] flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-ink-secondary">
+              <span className="px-1.5 py-0.5 rounded bg-primary/65 tabular-nums">
+                1:{scaleMetersPerBlock.toFixed(1)}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-primary/65">
+                MC {mcVersion}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-primary/65">
+                {generationMode === 'full' ? 'ПОЛНАЯ' : 'ОБЫЧНАЯ'}
+              </span>
+              {postWarEnabled && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 flex items-center gap-0.5">
+                  <Flame size={10} /> RUINS
+                </span>
+              )}
             </div>
           </div>
         )}

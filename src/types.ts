@@ -194,6 +194,14 @@ export interface PostWarSettings {
   rubble: boolean;
 }
 
+export interface WorldLandmark {
+  name: string;
+  kind: string;
+  x: number;
+  y: number;
+  z: number;
+}
+
 export interface GenerationResult {
   type: 'done';
   world_dir: string;
@@ -209,6 +217,12 @@ export interface GenerationResult {
   trees_nodes: number;
   signs_placed?: number;
   pois_loaded?: number;
+  spawn?: [number, number, number];
+  elevation_range?: [number, number];
+  landmarks?: WorldLandmark[];
+  world_name?: string;
+  mc_version?: string;
+  created_at?: number;
   elapsed_ms: number;
   used_offline_fallback: boolean;
   warnings: string[];

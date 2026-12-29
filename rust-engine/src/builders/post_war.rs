@@ -352,7 +352,22 @@ pub fn apply_post_war_mode(world: &mut VoxelWorld, osm: &OsmData, cfg: &Generati
                             continue;
                         }
                         let psy = world.get_surface_y(px, pz);
-                        if world.block_name(world.get_block_id(px, psy, pz)).contains("water") {
+                        // Keep craters clear of water banks so rivers/lakes never flood into craters
+                        let mut near_water = world.block_name(world.get_block_id(px, psy, pz)).contains("water");
+                        if !near_water {
+                            for (nx, nz) in [(px - 1, pz), (px + 1, pz), (px, pz - 1), (px, pz + 1)] {
+                                if world.in_bounds_xz(nx, nz) {
+                                    let nsy = world.get_surface_y(nx, nz);
+                                    if world.block_name(world.get_block_id(nx, nsy, nz)).contains("water")
+                                        || world.block_name(world.get_block_id(nx, psy, nz)).contains("water")
+                                    {
+                                        near_water = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if near_water {
                             continue;
                         }
                         let ch = hash2d(px, pz, seed);
@@ -363,6 +378,7 @@ pub fn apply_post_war_mode(world: &mut VoxelWorld, osm: &OsmData, cfg: &Generati
                             }
                             let cmat = crater_blocks[(ch as usize) % crater_blocks.len()];
                             world.set_block_id(px, psy - depth, pz, cmat);
+                            world.set_surface_y(px, pz, psy - depth);
                             if cfg.post_war.fires && dx == 0 && dz == 0 && ch % 4 == 0 {
                                 world.set_block_id(px, psy - depth + 1, pz, campfire_id);
                             }

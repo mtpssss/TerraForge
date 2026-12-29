@@ -17,6 +17,8 @@ import {
   Check,
   Trash2,
   BookmarkPlus,
+  Undo2,
+  Flame,
 } from 'lucide-react';
 import { BoundingBox, MapViewState, SelectionMode, TileLayerId } from '../types';
 import { GlassDropdown } from './GlassDropdown';
@@ -44,6 +46,11 @@ interface MapViewProps {
   clipPolygon: [number, number][] | null;
   onSelectionChange: (bbox: BoundingBox, clipPolygon: [number, number][] | null) => void;
   scaleMetersPerBlock: number;
+  onScaleChange: (scale: number) => void;
+  generationMode: 'standard' | 'full';
+  onGenerationModeChange: (mode: 'standard' | 'full') => void;
+  postWarEnabled: boolean;
+  onTogglePostWar: () => void;
   worldName: string;
   onWorldNameChange: (name: string) => void;
   layer: TileLayerId;
@@ -175,6 +182,11 @@ export const MapView: React.FC<MapViewProps> = ({
   clipPolygon,
   onSelectionChange,
   scaleMetersPerBlock,
+  onScaleChange,
+  generationMode,
+  onGenerationModeChange,
+  postWarEnabled,
+  onTogglePostWar,
   worldName,
   onWorldNameChange,
   layer,
@@ -268,6 +280,21 @@ export const MapView: React.FC<MapViewProps> = ({
 
     const bounds = L.latLngBounds([curBbox.south, curBbox.west], [curBbox.north, curBbox.east]);
     L.rectangle(bounds, style).addTo(group);
+    const corners: [number, number][] = [
+      [curBbox.south, curBbox.west],
+      [curBbox.south, curBbox.east],
+      [curBbox.north, curBbox.east],
+      [curBbox.north, curBbox.west],
+    ];
+    corners.forEach(([clat, clon]) => {
+      L.circleMarker([clat, clon], {
+        radius: 3.5,
+        color: spec.rectColor,
+        fillColor: '#ffffff',
+        fillOpacity: 1,
+        weight: 1.8,
+      }).addTo(group);
+    });
   };
 
   const fetchOsmZoneAt = async (lat: number, lon: number) => {
@@ -591,7 +618,31 @@ export const MapView: React.FC<MapViewProps> = ({
           : 'crosshair'
         : '';
     }
-  }, [selectionMode, drawActive]);
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (!drawActive) return;
+      const tag = (ev.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        draftPolyRef.current = [];
+        setDraftCount(0);
+        setDrawActive(false);
+        setZoneHint(null);
+        redrawSelection(bbox, clipPolygon, [], layerRef.current);
+      } else if (
+        (ev.key === 'Backspace' || ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z')) &&
+        selectionMode === 'polygon' &&
+        draftPolyRef.current.length > 0
+      ) {
+        ev.preventDefault();
+        draftPolyRef.current = draftPolyRef.current.slice(0, -1);
+        setDraftCount(draftPolyRef.current.length);
+        redrawSelection(bbox, null, draftPolyRef.current, layerRef.current);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectionMode, drawActive, bbox, clipPolygon]);
 
   // Live debounced autocomplete suggestions (Nominatim, RU locale)
   useEffect(() => {
@@ -729,12 +780,39 @@ export const MapView: React.FC<MapViewProps> = ({
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
+    const q = searchQuery.trim();
+    // Direct Lat, Lon coordinate jump (e.g. "51.1905, 35.2710" or "55.7539 37.6208")
+    const coordMatch = q.match(/^(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)$/);
+    if (coordMatch && mapRef.current) {
+      const lat = Number(coordMatch[1]);
+      const lon = Number(coordMatch[2]);
+      if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 85 && Math.abs(lon) <= 180) {
+        const cosLat = Math.max(0.15, Math.cos((lat * Math.PI) / 180));
+        const padLat = 450 / 111320;
+        const padLon = 450 / (111320 * cosLat);
+        const next: BoundingBox = {
+          south: Number((lat - padLat).toFixed(5)),
+          west: Number((lon - padLon).toFixed(5)),
+          north: Number((lat + padLat).toFixed(5)),
+          east: Number((lon + padLon).toFixed(5)),
+        };
+        setShowSuggestions(false);
+        onSelectionChange(next, null);
+        mapRef.current.fitBounds(
+          [
+            [next.south, next.west],
+            [next.north, next.east],
+          ],
+          { padding: [80, 80] },
+        );
+        return;
+      }
+    }
     if (showSuggestions && suggestions.length > 0) {
       const idx = activeIndex >= 0 ? activeIndex : 0;
       selectSuggestion(suggestions[idx]);
       return;
     }
-    const q = searchQuery.trim();
     if (!q || !mapRef.current) return;
     setSearching(true);
     try {
@@ -820,6 +898,36 @@ export const MapView: React.FC<MapViewProps> = ({
     onSelectionChange(bboxFromPolygon(poly), poly);
   };
 
+  const undoLastVertex = () => {
+    if (draftPolyRef.current.length === 0) return;
+    draftPolyRef.current = draftPolyRef.current.slice(0, -1);
+    setDraftCount(draftPolyRef.current.length);
+    redrawSelection(bbox, null, draftPolyRef.current, layerRef.current);
+  };
+
+  const applyBoxSizeMeters = (meters: number) => {
+    const map = mapRef.current;
+    const cLat = map ? map.getCenter().lat : (bbox.south + bbox.north) * 0.5;
+    const cLon = map ? map.getCenter().lng : (bbox.west + bbox.east) * 0.5;
+    const cosLat = Math.max(0.15, Math.cos((cLat * Math.PI) / 180));
+    const hLat = (meters * 0.5) / 111320;
+    const hLon = (meters * 0.5) / (111320 * cosLat);
+    const next: BoundingBox = {
+      south: Number((cLat - hLat).toFixed(5)),
+      west: Number((cLon - hLon).toFixed(5)),
+      north: Number((cLat + hLat).toFixed(5)),
+      east: Number((cLon + hLon).toFixed(5)),
+    };
+    onSelectionChange(next, null);
+    map?.fitBounds(
+      [
+        [next.south, next.west],
+        [next.north, next.east],
+      ],
+      { padding: [70, 70] },
+    );
+  };
+
   const clearPolygon = () => {
     draftPolyRef.current = [];
     setDraftCount(0);
@@ -845,7 +953,7 @@ export const MapView: React.FC<MapViewProps> = ({
             }}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={handleSearchKeyDown}
-            placeholder="Поиск города, улицы или места..."
+            placeholder="Поиск города, улицы или координаты (51.1905, 35.2710)..."
             className="w-full h-10 pl-9 pr-9 rounded-xl glass text-[13px] text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-[var(--glass-border-hover)]"
           />
           {searching ? (
@@ -1062,14 +1170,24 @@ export const MapView: React.FC<MapViewProps> = ({
               {zoneLoading && <Loader2 size={12} className="animate-spin text-ink-muted" />}
               {zoneHint && <span className="max-w-[260px] truncate">{zoneHint}</span>}
               {draftCount > 0 && (
-                <button
-                  type="button"
-                  onClick={finishPolygon}
-                  disabled={draftCount < 3}
-                  className="btn-primary h-6 px-2 rounded-md text-[10px] font-medium flex items-center gap-1 disabled:opacity-40"
-                >
-                  <Check size={11} /> Готово ({draftCount})
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={undoLastVertex}
+                    title="Удалить последнюю точку (Backspace)"
+                    className="h-6 px-2 rounded-md bg-tertiary/75 hover:bg-tertiary text-[10px] font-medium flex items-center gap-1 text-ink-primary"
+                  >
+                    <Undo2 size={11} /> Назад
+                  </button>
+                  <button
+                    type="button"
+                    onClick={finishPolygon}
+                    disabled={draftCount < 3}
+                    className="btn-primary h-6 px-2 rounded-md text-[10px] font-medium flex items-center gap-1 disabled:opacity-40"
+                  >
+                    <Check size={11} /> Готово ({draftCount})
+                  </button>
+                </>
               )}
               {(clipPolygon || draftCount > 0) && (
                 <button
@@ -1111,6 +1229,76 @@ export const MapView: React.FC<MapViewProps> = ({
         {/* Cursor coordinates pill */}
         <div className="absolute bottom-3 left-3 z-[400] glass-strong rounded-lg px-2.5 py-1 text-[11px] font-mono text-ink-secondary tabular-nums pointer-events-none">
           {cursorCoords.lat.toFixed(5)}°, {cursorCoords.lon.toFixed(5)}° · Масштаб 1:{scaleMetersPerBlock.toFixed(1)}
+        </div>
+
+        {/* Floating Quick Scale, Area Size & Mode Deck */}
+        <div className="hidden lg:flex absolute bottom-3 left-1/2 -translate-x-1/2 z-[400] glass-strong rounded-xl p-1 items-center gap-1.5 shadow-lg">
+          <div className="flex items-center gap-0.5 px-1">
+            <span className="text-[10px] font-mono text-ink-muted mr-1">МАСШТАБ</span>
+            {[1, 1.5, 2, 3, 5].map((sc) => {
+              const active = Math.abs(scaleMetersPerBlock - sc) < 0.06;
+              return (
+                <button
+                  key={sc}
+                  type="button"
+                  onClick={() => onScaleChange(sc)}
+                  className={`h-6 px-2 rounded-md font-mono text-[10.5px] tabular-nums transition-colors ${
+                    active
+                      ? 'bg-accent text-ink-inverse font-semibold'
+                      : 'text-ink-secondary hover:text-ink-primary hover:bg-tertiary/65'
+                  }`}
+                >
+                  1:{sc}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="w-px h-4 bg-[var(--color-border-primary)]" />
+
+          <div className="flex items-center gap-0.5 px-1">
+            <span className="text-[10px] font-mono text-ink-muted mr-1">ЗОНА</span>
+            {[
+              { label: '500м', m: 500 },
+              { label: '1км', m: 1000 },
+              { label: '2км', m: 2000 },
+              { label: '4км', m: 4000 },
+            ].map((sz) => (
+              <button
+                key={sz.label}
+                type="button"
+                onClick={() => applyBoxSizeMeters(sz.m)}
+                className="h-6 px-2 rounded-md font-mono text-[10.5px] text-ink-secondary hover:text-ink-primary hover:bg-tertiary/65 transition-colors"
+              >
+                {sz.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="w-px h-4 bg-[var(--color-border-primary)]" />
+
+          <button
+            type="button"
+            onClick={() => onGenerationModeChange(generationMode === 'full' ? 'standard' : 'full')}
+            title="Переключить режим генерации (Полная / Обычная)"
+            className="h-6 px-2.5 rounded-md font-mono text-[10.5px] bg-tertiary/75 hover:bg-tertiary text-ink-primary transition-colors"
+          >
+            {generationMode === 'full' ? 'ПОЛНАЯ' : 'ОБЫЧНАЯ'}
+          </button>
+
+          <button
+            type="button"
+            onClick={onTogglePostWar}
+            title="Переключить режим «После войны»"
+            className={`h-6 px-2 rounded-md font-mono text-[10.5px] flex items-center gap-1 transition-colors ${
+              postWarEnabled
+                ? 'bg-accent text-ink-inverse font-semibold'
+                : 'text-ink-secondary hover:text-ink-primary hover:bg-tertiary/65'
+            }`}
+          >
+            <Flame size={11} />
+            <span>РУИНЫ</span>
+          </button>
         </div>
       </div>
     </div>

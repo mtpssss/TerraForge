@@ -11,12 +11,15 @@ import {
   Flame,
   Database,
   FolderOpen,
+  RotateCcw,
+  Zap,
 } from 'lucide-react';
 import { BlockPaletteSettings, GenerationConfig } from '../types';
 import {
   BUILDING_COLOR_SCHEMES,
   BUILDING_PRESETS,
   BuildingPresetCategory,
+  DEFAULT_CONFIG,
 } from '../lib/presets';
 import { InteractiveGlassCard } from './InteractiveGlassCard';
 import { GlassSlider } from './GlassSlider';
@@ -132,42 +135,110 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="h-full flex flex-col gap-4 overflow-hidden">
-      {/* Generation Mode selector: Standard (fast) vs Full (open-data floors, full interiors, stairs, classrooms) */}
+    <div className="h-full flex flex-col gap-3.5 overflow-hidden">
+      {/* Quick Master Profiles + Generation Mode selector + Reset Defaults */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl glass">
-        <div className="min-w-0">
-          <div className="text-[12px] font-semibold text-ink-primary">
-            Режим генерации мира
-          </div>
-          <div className="text-[11px] text-ink-muted">
-            {config.generation_mode === 'full'
-              ? 'Полная: реальные этажи по открытым данным/теням, подъезды, классы в школах, безопасные лестницы и выход на крышу'
-              : 'Обычная: быстрая генерация оболочек зданий, дорог и рельефа (отлично подходит для очень больших карт)'}
-          </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-mono uppercase tracking-wider text-ink-muted flex items-center gap-1 mr-1">
+            <Zap size={12} /> Профили:
+          </span>
+          {[
+            {
+              label: '1:1 Ультра-реализм',
+              apply: () =>
+                onChange({
+                  ...config,
+                  scale_meters_per_block: 1.0,
+                  generation_mode: 'full',
+                  post_war: { ...config.post_war, enabled: false },
+                  buildings: { ...config.buildings, interiors: true, modular_facades: true, roof_shapes: true },
+                }),
+            },
+            {
+              label: 'Город баланс 1:2',
+              apply: () =>
+                onChange({
+                  ...config,
+                  scale_meters_per_block: 2.0,
+                  generation_mode: 'full',
+                  post_war: { ...config.post_war, enabled: false },
+                  buildings: { ...config.buildings, interiors: true, modular_facades: true },
+                }),
+            },
+            {
+              label: 'Мегаполис 1:4',
+              apply: () =>
+                onChange({
+                  ...config,
+                  scale_meters_per_block: 4.0,
+                  generation_mode: 'standard',
+                  post_war: { ...config.post_war, enabled: false },
+                }),
+            },
+            {
+              label: 'После боёв 1:1.5',
+              apply: () =>
+                onChange({
+                  ...config,
+                  scale_meters_per_block: 1.5,
+                  generation_mode: 'full',
+                  post_war: { enabled: true, destruction: 0.65, fires: true, craters: true, rubble: true },
+                }),
+            },
+          ].map((prof) => (
+            <button
+              key={prof.label}
+              type="button"
+              onClick={prof.apply}
+              className="h-7 px-2.5 rounded-lg bg-tertiary/65 hover:bg-tertiary border border-[var(--color-border-primary)] text-[11px] font-medium text-ink-primary transition-colors active:scale-[0.98]"
+            >
+              {prof.label}
+            </button>
+          ))}
         </div>
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-tertiary/60 border border-[var(--color-border-primary)] shrink-0">
-          {(
-            [
-              { id: 'standard', label: 'Обычная' },
-              { id: 'full', label: 'Полная' },
-            ] as const
-          ).map((m) => {
-            const active = (config.generation_mode ?? 'full') === m.id;
-            return (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => update('generation_mode', m.id)}
-                className={`h-7 px-3 rounded-lg text-[12px] font-medium transition-colors ${
-                  active
-                    ? 'bg-accent text-ink-inverse shadow-sm'
-                    : 'text-ink-secondary hover:text-ink-primary'
-                }`}
-              >
-                {m.label}
-              </button>
-            );
-          })}
+
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-tertiary/60 border border-[var(--color-border-primary)]">
+            {(
+              [
+                { id: 'standard', label: 'Обычная' },
+                { id: 'full', label: 'Полная' },
+              ] as const
+            ).map((m) => {
+              const active = (config.generation_mode ?? 'full') === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => update('generation_mode', m.id)}
+                  className={`h-7 px-3 rounded-lg text-[12px] font-medium transition-colors ${
+                    active
+                      ? 'bg-accent text-ink-inverse shadow-sm'
+                      : 'text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            title="Сбросить настройки генератора по умолчанию (сохраняя текущую область карты)"
+            onClick={() =>
+              onChange({
+                ...DEFAULT_CONFIG,
+                world_name: config.world_name,
+                output_dir: config.output_dir,
+                bbox: config.bbox,
+                clip_polygon: config.clip_polygon,
+              })
+            }
+            className="h-9 px-2.5 rounded-xl glass flex items-center gap-1.5 text-[11px] font-medium text-ink-secondary hover:text-ink-primary hover:border-[var(--glass-border-hover)]"
+          >
+            <RotateCcw size={12} /> Сброс
+          </button>
         </div>
       </div>
 

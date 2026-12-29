@@ -70,6 +70,7 @@ pub fn dist_point_to_segment(px: f64, pz: f64, ax: f64, az: f64, bx: f64, bz: f6
     ((px - cx).powi(2) + (pz - cz).powi(2)).sqrt()
 }
 
+#[allow(dead_code)]
 pub fn rasterize_polyline(
     pts: &[(f64, f64)],
     mut f: impl FnMut(i32, i32, usize, f64, f64),

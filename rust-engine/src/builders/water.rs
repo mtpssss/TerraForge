@@ -192,7 +192,7 @@ pub fn build_water(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
         let mut smooth_y: Vec<i32> = smooth_f.iter().map(|&v| (v - 1.0).round() as i32).collect();
         let max_v = smooth_y.iter().copied().max().unwrap_or(62);
         let min_v = smooth_y.iter().copied().min().unwrap_or(62);
-        if max_v - min_v <= 3 {
+        if max_v - min_v <= 5 {
             // Flatland river/canal: keep completely level at basin minimum (no artificial stair-steps)
             for v in &mut smooth_y {
                 *v = min_v;
@@ -308,13 +308,31 @@ pub fn build_water(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                     }
                 } else {
                     // Natural sloped riverbank blending smoothly from water_y -> terrain height!
+                    // Ensure bank height never dips below any adjacent water cell within 2 blocks (prevents diagonal step overflow!)
+                    let mut bank_water_y = water_y;
+                    for dz in -2i32..=2 {
+                        let nz = z + dz;
+                        if nz < gz0 || nz > gz1 {
+                            continue;
+                        }
+                        for dx in -2i32..=2 {
+                            let nx = x + dx;
+                            if nx < gx0 || nx > gx1 {
+                                continue;
+                            }
+                            let nidx = (nz - gz0) as usize * gw + (nx - gx0) as usize;
+                            if (best_d[nidx] as f64) <= half_w && best_wy[nidx] > bank_water_y {
+                                bank_water_y = best_wy[nidx];
+                            }
+                        }
+                    }
                     let t = ((d - half_w) / bank_w).clamp(0.0, 1.0);
                     let smooth_t = t * t * (3.0 - 2.0 * t);
-                    let target_y = if sy < water_y {
+                    let target_y = if sy < bank_water_y {
                         // Gentle levee holding water inside channel on lower hillside
-                        water_y
+                        bank_water_y
                     } else {
-                        (water_y as f64 + (sy - water_y) as f64 * smooth_t).round() as i32
+                        (bank_water_y as f64 + (sy - bank_water_y) as f64 * smooth_t).round() as i32
                     };
                     if target_y > sy {
                         for y in sy..target_y {

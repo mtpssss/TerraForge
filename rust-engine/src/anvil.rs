@@ -166,6 +166,10 @@ fn build_chunk_nbt(world: &VoxelWorld, cx: i32, cz: i32, data_version: i32) -> N
     let mut block_entities = Vec::new();
     if let Some(chunk_signs) = world.signs.get(&(cx, cz)) {
         for s in chunk_signs {
+            let cur_nm = world.block_name(world.get_block_id(s.x, s.y, s.z));
+            if !cur_nm.contains("_sign") {
+                continue;
+            }
             let mut be = NbtTag::compound();
             be.insert("id".to_string(), NbtTag::String("minecraft:sign".to_string()));
             be.insert("x".to_string(), NbtTag::Int(s.x));
@@ -257,11 +261,166 @@ fn build_chunk_nbt(world: &VoxelWorld, cx: i32, cz: i32, data_version: i32) -> N
     NbtTag::Compound(root)
 }
 
+/// Find a safe, dry, open-air street or ground coordinate near `(tx, tz)` (strictly inside `clip_mask`,
+/// never inside a building, over void, water, fire, tree canopies, fences, or high rooftops!).
+pub fn find_safe_spot_near(world: &VoxelWorld, tx: i32, tz: i32, max_r: i32) -> [i32; 3] {
+    let cx = tx.clamp(0, (world.width.saturating_sub(1)) as i32);
+    let cz = tz.clamp(0, (world.length.saturating_sub(1)) as i32);
+
+    let is_passable_headroom = |x: i32, y: i32, z: i32| -> bool {
+        for dy in 0..=1 {
+            let bid = world.get_block_id(x, y + dy, z);
+            if bid == 0 {
+                continue;
+            }
+            let raw = world.block_name(bid);
+            let nm = raw.split('[').next().unwrap_or(raw);
+            if !matches!(
+                nm,
+                "minecraft:short_grass"
+                    | "minecraft:grass"
+                    | "minecraft:fern"
+                    | "minecraft:poppy"
+                    | "minecraft:dandelion"
+                    | "minecraft:cornflower"
+                    | "minecraft:oxeye_daisy"
+            ) {
+                return false;
+            }
+        }
+        true
+    };
+
+    let classify_spot = |x: i32, z: i32| -> Option<(u8, i32)> {
+        if !world.in_bounds_xz(x, z) || !world.is_clipped_in(x, z) {
+            return None;
+        }
+        let (top_y, top_id) = world.highest_solid_y(x, z);
+        if top_id == 0 || top_y <= -60 || top_y >= 310 {
+            return None;
+        }
+        let raw = world.block_name(top_id);
+        let nm = raw.split('[').next().unwrap_or(raw);
+        if nm.contains("water")
+            || nm.contains("lava")
+            || nm.contains("fire")
+            || nm.contains("campfire")
+            || nm.contains("_leaves")
+            || nm.contains("_fence")
+            || nm.contains("_wall")
+            || nm.contains("iron_bars")
+            || nm.contains("end_rod")
+            || nm.contains("lightning_rod")
+            || nm.contains("glass")
+            || nm.contains("rail")
+        {
+            return None;
+        }
+        let sy = world.get_surface_y(x, z);
+        // Reject rooftops/trees/interiors (> 2 blocks above ground surface)
+        if top_y > sy + 2 {
+            return None;
+        }
+        // Tier 1: paved street / sidewalk / plaza
+        if matches!(
+            nm,
+            "minecraft:gray_concrete"
+                | "minecraft:gray_terracotta"
+                | "minecraft:cyan_terracotta"
+                | "minecraft:polished_blackstone"
+                | "minecraft:smooth_stone"
+                | "minecraft:polished_andesite"
+                | "minecraft:light_gray_concrete"
+                | "minecraft:cobblestone"
+                | "minecraft:stone_bricks"
+        ) && is_passable_headroom(x, top_y + 1, z)
+        {
+            return Some((1, top_y + 1));
+        }
+        // Tier 2: natural open ground
+        if matches!(
+            nm,
+            "minecraft:grass_block"
+                | "minecraft:moss_block"
+                | "minecraft:sand"
+                | "minecraft:gravel"
+                | "minecraft:dirt"
+                | "minecraft:coarse_dirt"
+                | "minecraft:dirt_path"
+                | "minecraft:podzol"
+                | "minecraft:stone"
+                | "minecraft:andesite"
+                | "minecraft:snow_block"
+        ) && is_passable_headroom(x, top_y + 1, z)
+        {
+            return Some((2, top_y + 1));
+        }
+        // Tier 3: short grass/flowers standing on solid ground
+        if matches!(
+            nm,
+            "minecraft:short_grass"
+                | "minecraft:grass"
+                | "minecraft:fern"
+                | "minecraft:poppy"
+                | "minecraft:dandelion"
+                | "minecraft:cornflower"
+                | "minecraft:oxeye_daisy"
+        ) && is_passable_headroom(x, top_y, z)
+        {
+            return Some((2, top_y));
+        }
+        None
+    };
+
+    let mut fallback_ground: Option<(i32, [i32; 3])> = None;
+    for r in 0..=max_r {
+        let step = if r <= 32 { 1 } else if r <= 128 { 2 } else { 4 };
+        let mut dz = -r;
+        while dz <= r {
+            let mut dx = -r;
+            while dx <= r {
+                if r == 0 || dx.abs() == r || dz.abs() == r {
+                    let px = cx + dx;
+                    let pz = cz + dz;
+                    if let Some((tier, py)) = classify_spot(px, pz) {
+                        if tier == 1 {
+                            return [px, py, pz];
+                        }
+                        if fallback_ground.is_none() {
+                            fallback_ground = Some((r, [px, py, pz]));
+                        }
+                        if let Some((first_r, fb)) = fallback_ground {
+                            if r >= first_r + 18 {
+                                return fb;
+                            }
+                        }
+                    }
+                }
+                dx += step;
+            }
+            dz += step;
+        }
+    }
+    if let Some((_, fb)) = fallback_ground {
+        return fb;
+    }
+    let (sy, _) = world.highest_solid_y(cx, cz);
+    [cx, (sy + 2).clamp(64, 315), cz]
+}
+
+/// Find a safe, dry, street-level player spawn near the map center.
+pub fn find_optimal_spawn(world: &VoxelWorld) -> [i32; 3] {
+    let cx = (world.width / 2) as i32;
+    let cz = (world.length / 2) as i32;
+    let max_r = (world.width.max(world.length) as i32).max(16);
+    find_safe_spot_near(world, cx, cz, max_r)
+}
+
 pub fn export_anvil_world(
     world: &VoxelWorld,
     cfg: &GenerationConfig,
     world_dir: &Path,
-) -> Result<usize, String> {
+) -> Result<(usize, [i32; 3]), String> {
     let region_dir = world_dir.join("region");
     fs::create_dir_all(&region_dir).map_err(|e| format!("Failed to create region dir: {e}"))?;
 
@@ -512,11 +671,8 @@ pub fn export_anvil_world(
         }
     }
 
-    // Write level.dat
-    let spawn_x = (world.width / 2) as i32;
-    let spawn_z = (world.length / 2) as i32;
-    let (spawn_y, _) = world.highest_solid_y(spawn_x, spawn_z);
-    let spawn_y = (spawn_y + 2).clamp(64, 315);
+    // Write level.dat with smart safe street/ground spawn
+    let [spawn_x, spawn_y, spawn_z] = find_optimal_spawn(world);
 
     let game_type = match cfg.export.game_mode.as_str() {
         "survival" => 0,
@@ -687,5 +843,5 @@ pub fn export_anvil_world(
     fs::write(world_dir.join("level.dat"), level_dat).map_err(|e| e.to_string())?;
     fs::write(world_dir.join("session.lock"), [0xE2, 0x98, 0x83]).ok();
 
-    Ok(total_chunks)
+    Ok((total_chunks, [spawn_x, spawn_y, spawn_z]))
 }
