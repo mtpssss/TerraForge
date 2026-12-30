@@ -2634,28 +2634,70 @@ pub fn build_buildings(
                     set_if_air(world, x + nx, awn_y, z + nz, stripe);
                 }
 
-                // 8. Projecting Balconies on upper floors (safe air-only placement!)
+                // 8. Real Walkable Projecting Balconies on select upper-floor residential apartments (with door out!)
                 if cfg.buildings.awnings_balconies
                     && kit.has_balconies
                     && !is_corner
                     && !is_windowless
-                    && wall_h >= level_h * 2 + 2
+                    && !is_retail
+                    && !is_school
+                    && !is_church
+                    && !is_door_col
+                    && wall_h >= level_h * 2
                     && (coord_along.rem_euclid(win_step * 3) == 1)
-                    && (hash2d(x, z, b.id) % 2 == 0)
+                    && (hash2d(x, z, b.id) % 3 != 0)
                 {
-                    let mut fl_y = start_y + level_h;
-                    while fl_y + 2 < top_y {
-                        set_if_air(world, x + nx, fl_y, z + nz, balcony_slab_id);
-                        set_if_air(world, x + nx, fl_y + 1, z + nz, balcony_rail_id);
-                        fl_y += level_h;
+                    let total_fl = (wall_h / level_h.max(1)).max(1);
+                    let tx = -nz;
+                    let tz = nx;
+                    for fl_i in 1..total_fl {
+                        let fl_y = start_y + fl_i * level_h;
+                        if fl_y + 3 > top_y + 1 {
+                            break;
+                        }
+                        // Only place balcony when outer space is clear and adjacent cells on this straight wall exist
+                        let out_x = x + nx;
+                        let out_z = z + nz;
+                        if !world.in_bounds_xz(out_x, out_z) || is_in(out_x, out_z) {
+                            continue;
+                        }
+                        let is_last_fl = total_fl >= 2 && fl_i >= total_fl - 1;
+                        if is_last_fl {
+                            continue;
+                        }
+                        // 3-block wide walkable balcony deck (centered on door at (x, z)) + perimeter fence railings
+                        for side in -1i32..=1 {
+                            let wx = x + tx * side;
+                            let wz = z + tz * side;
+                            let bx = wx + nx;
+                            let bz = wz + nz;
+                            if !world.in_bounds_xz(bx, bz) || is_in(bx, bz) {
+                                continue;
+                            }
+                            set_if_air(world, bx, fl_y, bz, balcony_slab_id);
+                            set_if_air(world, bx, fl_y + 1, bz, balcony_rail_id);
+                            set_if_air(world, bx, fl_y + 2, bz, air_id);
+                        }
+                        // Carve a walkable balcony door right from the apartment onto the balcony deck!
+                        if !is_door_jamb {
+                            let bdoor_lo = format!("{}[facing={facing},half=lower,hinge=left]", kit.door_wood);
+                            let bdoor_hi = format!("{}[facing={facing},half=upper,hinge=left]", kit.door_wood);
+                            world.set_block(x, fl_y + 1, z, &bdoor_lo);
+                            world.set_block(x, fl_y + 2, z, &bdoor_hi);
+                            // Keep balcony landing directly outside the door unobstructed so player can step out
+                            world.set_block_id(out_x, fl_y + 1, out_z, air_id);
+                            world.set_block_id(out_x, fl_y + 2, out_z, air_id);
+                            placed_doors.push((x, fl_y + 1, z, nx, nz, wall_id));
+                        }
                     }
                 }
             } else if cfg.buildings.interiors && is_full_mode {
-                // Functional SCHOOL layout (central corridor + classrooms with green chalkboards & desk rows!)
-                // OR DOOR-ANCHORED ПОДЪЕЗД + apartments/rooms (ZERO beds, ZERO vertical shaft pits!)
+                // Functional SCHOOL layout (wide corridor + realistic classrooms with framed chalkboards, teacher & student desks!)
+                // OR OPEN-PLAN RETAIL SHOP (one unified hall with checkout counters & stocked aisles!)
+                // OR DOOR-ANCHORED ПОДЪЕЗД + spacious multi-room apartments with guaranteed interior doorways!
                 let rx = x - x0;
                 let rz = z - z0;
-                let room_span = if is_school { 7 } else { 6 };
+                let room_span = if is_school { 8 } else { 8 };
                 let is_apartment_bldg = !is_school && podjezd_frame.is_some();
 
                 // Protect ONLY the cell(s) directly behind exterior door(s) so partitions never knock out side walls flanking doors!
@@ -2834,39 +2876,42 @@ pub fn build_buildings(
                     fallback_stair_z_id
                 };
 
-                // Apartment/room partitions OUTSIDE the подъезд zone — extend ALL the way to exterior walls (`!is_edge`)!
-                let is_part_x = !is_podjezd_zone
+                // Apartment/room partitions OUTSIDE the подъезд zone — keep rooms spacious (no slicing narrow wings into 3x2 boxes!)
+                // Ground-floor shops stay ONE open-plan hall with zero partitions!
+                let allow_room_partitions = !is_school && !(is_retail);
+                let is_part_x = allow_room_partitions
+                    && !is_podjezd_zone
                     && !is_podjezd_wall
                     && !is_party_wall
-                    && fw >= 10
-                    && rx >= 3
-                    && rx <= (fw as i32 - 4)
+                    && fw >= 14
+                    && rx >= 5
+                    && rx <= (fw as i32 - 6)
                     && (rx % room_span == 0);
-                let is_part_z = !is_podjezd_zone
+                let is_part_z = allow_room_partitions
+                    && !is_podjezd_zone
                     && !is_podjezd_wall
                     && !is_party_wall
-                    && fl >= 10
-                    && rz >= 3
-                    && rz <= (fl as i32 - 4)
+                    && fl >= 14
+                    && rz >= 5
+                    && rz <= (fl as i32 - 6)
                     && (rz % room_span == 0);
 
-                // Only place interior room doors within the SAME apartment (NEVER punch doorways through `is_party_wall` or right next to a podjezd door!)
-                let near_pod_wall = podjezd_frame.map_or(false, |(pdx, pdz, ix, iz, tx, tz, pod_depth, pod_half, _, _, _)| {
-                    let d_p = (x - pdx) * ix + (z - pdz) * iz;
-                    let l_p = (x - pdx) * tx + (z - pdz) * tz;
-                    (d_p == 1 && (l_p.abs() - (pod_half + 1)).abs() <= 1)
-                        || ((d_p - (pod_depth + 1)).abs() <= 1 && l_p.abs() <= 1)
-                });
+                // Every room partition inside the SAME apartment gets a reliable walkable doorway (NEVER sealed 3x2 closets!)
+                // Only `is_party_wall` (separating distinct apartments off the подъезд) stays solid and doorless!
                 let ew_sides_open = is_interior_col(x - 1, z) && is_interior_col(x + 1, z);
                 let ns_sides_open = is_interior_col(x, z - 1) && is_interior_col(x, z + 1);
-                // On non-podjezd multi-story buildings with `small_stairs`, keep the perpendicular dividing wall across the building solid
-                // so separate flats opening off the stair hall don't loop back into a single merged apartment!
-                let is_small_apt_divider = wall_h >= level_h * 2
-                    && !is_apartment_bldg
-                    && ((small_z_track.is_some() && is_part_z && rz == room_span)
-                        || (small_x_track.is_some() && is_part_x && rx == room_span));
-                let is_part_x_door = !is_party_wall && !is_small_apt_divider && !near_pod_wall && is_part_x && !is_part_z && (rz % room_span == 3) && ew_sides_open;
-                let is_part_z_door = !is_party_wall && !is_small_apt_divider && !near_pod_wall && is_part_z && !is_part_x && (rx % room_span == 3) && ns_sides_open;
+                let is_part_x_door = allow_room_partitions
+                    && !is_party_wall
+                    && is_part_x
+                    && !is_part_z
+                    && (rz % room_span == 3 || rz % room_span == 4)
+                    && ew_sides_open;
+                let is_part_z_door = allow_room_partitions
+                    && !is_party_wall
+                    && is_part_z
+                    && !is_part_x
+                    && (rx % room_span == 3 || rx % room_span == 4)
+                    && ns_sides_open;
                 let is_interior_doorway = (is_pod_apt_door || is_part_x_door || is_part_z_door) && !near_ext_door;
                 let door_axis_facing = if is_pod_apt_door {
                     pod_door_facing
@@ -2875,6 +2920,7 @@ pub fn build_buildings(
                 } else {
                     "south"
                 };
+                // Open-plan shops have NO interior walls on floor 0; only upper residential floors get walls!
                 let is_partition = ((is_podjezd_wall || is_party_wall) && !is_interior_doorway)
                     || ((is_part_x || is_part_z) && !is_interior_doorway && !near_ext_door);
 
@@ -2984,25 +3030,31 @@ pub fn build_buildings(
                         // Top landing floor stays unobstructed
                         world.set_block_id(x, y, z, air_id);
                     } else if is_interior_doorway && !is_stair_col && !is_stair_clear && (in_floor_y == 1 || in_floor_y == 2) {
-                        let floor_base_rel = floor_idx * level_h;
-                        if floor_base_rel + 2 <= top_y - start_y {
-                            let half = if in_floor_y == 1 { "lower" } else { "upper" };
-                            let door_str = format!(
-                                "{}[facing={door_axis_facing},half={half},hinge=left]",
-                                kit.door_wood
-                            );
-                            world.set_block(x, y, z, &door_str);
-                            if in_floor_y == 1 {
-                                let (ddx, ddz) = match door_axis_facing {
-                                    "east" => (1, 0),
-                                    "west" => (-1, 0),
-                                    "north" => (0, -1),
-                                    _ => (0, 1),
-                                };
-                                placed_doors.push((x, y, z, ddx, ddz, wall_accent_id));
+                        // Room-to-room passages INSIDE apartments are clean open 2-block-wide archways;
+                        // apartment entrance doors off the подъезд keep real wooden doors!
+                        if is_pod_apt_door {
+                            let floor_base_rel = floor_idx * level_h;
+                            if floor_base_rel + 2 <= top_y - start_y {
+                                let half = if in_floor_y == 1 { "lower" } else { "upper" };
+                                let door_str = format!(
+                                    "{}[facing={door_axis_facing},half={half},hinge=left]",
+                                    kit.door_wood
+                                );
+                                world.set_block(x, y, z, &door_str);
+                                if in_floor_y == 1 {
+                                    let (ddx, ddz) = match door_axis_facing {
+                                        "east" => (1, 0),
+                                        "west" => (-1, 0),
+                                        "north" => (0, -1),
+                                        _ => (0, 1),
+                                    };
+                                    placed_doors.push((x, y, z, ddx, ddz, wall_accent_id));
+                                }
+                            } else {
+                                world.set_block_id(x, y, z, wall_accent_id);
                             }
                         } else {
-                            world.set_block_id(x, y, z, wall_accent_id);
+                            world.set_block_id(x, y, z, air_id);
                         }
                     } else if is_interior_doorway && !is_stair_col && !is_stair_clear && in_floor_y >= 3 {
                         world.set_block_id(x, y, z, wall_accent_id);
@@ -3031,38 +3083,49 @@ pub fn build_buildings(
                         world.set_block_id(x, y, z, hanging_lantern_id);
                     } else if is_podjezd_zone {
                         world.set_block_id(x, y, z, air_id);
-                    } else if is_retail && floor_idx == 0 && !near_ext_door && !near_int_door && !is_partition && !is_interior_doorway {
-                        // Real ground-floor shop / cafe / pharmacy interior!
-                        if is_cafe_like {
-                            if in_floor_y == 1 && rz == 2 && rx >= 2 && rx <= (fw as i32 - 3) {
+                    } else if is_retail && floor_idx == 0 {
+                        // ONE open-plan retail hall: checkout counters near the front + parallel stocked shelving aisles
+                        // with generous 2-block walkable lanes!
+                        let along_x = fw >= fl;
+                        let par = if along_x { rx } else { rz };
+                        let perp = if along_x { rz } else { rx };
+                        let par_len = if along_x { fw as i32 } else { fl as i32 };
+                        let perp_len = if along_x { fl as i32 } else { fw as i32 };
+                        let keep_clear = near_ext_door || par <= 1 || par >= par_len - 2 || perp <= 1 || perp >= perp_len - 2;
+                        if keep_clear {
+                            world.set_block_id(x, y, z, air_id);
+                        } else if is_cafe_like {
+                            if in_floor_y == 1 && perp == 2 && par >= 2 && par <= par_len - 4 {
                                 world.set_block_id(x, y, z, shop_counter_id);
-                            } else if in_floor_y == 1 && rx % 3 == 1 && rz >= 4 && rz % 3 == 1 {
+                            } else if in_floor_y == 1 && par >= 3 && par % 3 == 1 && perp >= 4 && perp % 3 == 1 {
                                 world.set_block_id(x, y, z, table_id);
-                            } else if in_floor_y == 2 && rx % 3 == 1 && rz >= 4 && rz % 3 == 1 {
+                            } else if in_floor_y == 2 && par >= 3 && par % 3 == 1 && perp >= 4 && perp % 3 == 1 {
                                 world.set_block_id(x, y, z, table_top_id);
                             } else {
                                 world.set_block_id(x, y, z, air_id);
                             }
                         } else if is_bank {
-                            if in_floor_y == 1 && rz == 2 && rx >= 2 && rx <= (fw as i32 - 3) {
+                            if in_floor_y == 1 && perp == 2 && par >= 2 && par <= par_len - 3 {
                                 world.set_block_id(x, y, z, shop_counter_id);
-                            } else if in_floor_y == 2 && rz == 2 && rx >= 2 && rx <= (fw as i32 - 3) && rx % 2 == 0 {
+                            } else if in_floor_y == 2 && perp == 2 && par >= 2 && par <= par_len - 3 && par % 2 == 0 {
                                 world.set_block_id(x, y, z, win_id);
                             } else {
                                 world.set_block_id(x, y, z, air_id);
                             }
                         } else {
-                            // Supermarket / convenience / pharmacy: checkout counter + stocked shelving aisles!
-                            if in_floor_y == 1 && rz == 2 && rx >= 2 && rx <= (fw as i32 - 3) && rx % 3 != 0 {
+                            // Supermarket / convenience / pharmacy: crisp front checkout counters (кассы) + stocked shelves (полки)!
+                            let is_checkout = perp == 2 && par >= 3 && par <= par_len - 4 && par % 4 != 0;
+                            let is_shelf_row = perp >= 5
+                                && perp <= perp_len - 3
+                                && par >= 3
+                                && par <= par_len - 3
+                                && par % 3 == 0;
+                            if in_floor_y == 1 && is_checkout {
                                 world.set_block_id(x, y, z, shop_counter_id);
-                            } else if (in_floor_y == 1 || in_floor_y == 2)
-                                && rx >= 2
-                                && rx <= (fw as i32 - 3)
-                                && rx % 3 == 0
-                                && rz >= 4
-                                && rz <= (fl as i32 - 3)
-                                && rz % 5 != 0
-                            {
+                            } else if in_floor_y == 2 && is_checkout && par % 4 == 2 {
+                                let reg_id = world.intern_block("minecraft:iron_trapdoor");
+                                world.set_block_id(x, y, z, reg_id);
+                            } else if (in_floor_y == 1 || in_floor_y == 2) && is_shelf_row {
                                 let gi = (hash2d(x, z + y, b.id) as usize) % shop_goods_ids.len();
                                 world.set_block_id(x, y, z, shop_goods_ids[gi]);
                             } else {
@@ -3070,19 +3133,22 @@ pub fn build_buildings(
                             }
                         }
                     } else if is_school && !near_ext_door && !is_stair_col && !is_stair_clear {
-                        // School central corridor + classrooms with green chalkboard, teacher desk & student desk rows!
+                        // Realistic School: wide 3-block bright corridor + classrooms with framed chalkboards,
+                        // teacher's desk facing students, tidy paired student desks with stairs chairs & bookshelves!
                         let along_x = fw >= fl;
                         let corr_mid = if along_x { fl as i32 / 2 } else { fw as i32 / 2 };
                         let perp = if along_x { rz } else { rx };
                         let par = if along_x { rx } else { rz };
+                        let par_len = if along_x { fw as i32 } else { fl as i32 };
                         let in_corr = (perp - corr_mid).abs() <= 1;
                         let is_corr_wall = (perp - corr_mid).abs() == 2;
-                        let is_class_div = !in_corr && (par % room_span == 0) && par > 2 && par < (if along_x { fw } else { fl } as i32 - 3);
-                        let is_class_door = is_corr_wall && (par % room_span == 3);
+                        let is_class_div = !in_corr && (par % room_span == 0) && par >= 4 && par <= par_len - 4;
                         let cls_local_p = par.rem_euclid(room_span);
                         let cls_local_perp = ((perp - corr_mid).abs() - 3).max(0);
+                        let is_class_door = is_corr_wall && !is_class_div && cls_local_p == 4;
+                        let near_class_door = !in_corr && cls_local_perp == 0 && (cls_local_p == 3 || cls_local_p == 4 || cls_local_p == 5);
 
-                        if is_class_door && !is_class_div && (in_floor_y == 1 || in_floor_y == 2) && floor_idx * level_h + 2 <= top_y - start_y {
+                        if is_class_door && (in_floor_y == 1 || in_floor_y == 2) && floor_idx * level_h + 2 <= top_y - start_y {
                             let half = if in_floor_y == 1 { "lower" } else { "upper" };
                             let df = if along_x {
                                 if perp < corr_mid { "south" } else { "north" }
@@ -3100,7 +3166,8 @@ pub fn build_buildings(
                                 placed_doors.push((x, y, z, ddx, ddz, wall_accent_id));
                             }
                         } else if is_corr_wall || is_class_div {
-                            if cls_local_p == 1 && !in_corr && cls_local_perp >= 1 && cls_local_perp <= 3 && in_floor_y == 2 && is_class_div {
+                            // Wide green framed chalkboard (классная доска) on the front wall of each classroom!
+                            if is_class_div && !in_corr && cls_local_perp >= 1 && cls_local_perp <= 3 && (in_floor_y == 2) {
                                 world.set_block_id(x, y, z, chalkboard_id);
                             } else {
                                 world.set_block_id(x, y, z, wall_accent_id);
@@ -3111,15 +3178,20 @@ pub fn build_buildings(
                             } else {
                                 world.set_block_id(x, y, z, air_id);
                             }
+                        } else if near_class_door {
+                            world.set_block_id(x, y, z, air_id);
                         } else if in_floor_y == 1 && cls_local_p == 1 && cls_local_perp == 2 {
-                            world.set_block_id(x, y, z, school_desk_top_id); // teacher's desk
+                            world.set_block_id(x, y, z, school_desk_top_id); // teacher's desk facing class
                         } else if in_floor_y == 1 && (cls_local_p == 3 || cls_local_p == 5) && (cls_local_perp == 1 || cls_local_perp == 3) {
-                            world.set_block_id(x, y, z, table_id); // student desk legs
-                        } else if in_floor_y == 2 && (cls_local_p == 3 || cls_local_p == 5) && (cls_local_perp == 1 || cls_local_perp == 3) {
-                            world.set_block_id(x, y, z, table_top_id); // student desk top
-                        } else if in_floor_y == 1 && cls_local_p == room_span - 1 && cls_local_perp == 1 {
+                            // Student desk (spruce slab)
+                            world.set_block(x, y, z, "minecraft:spruce_slab[type=top,waterlogged=false]");
+                        } else if in_floor_y == 1 && (cls_local_p == 4 || cls_local_p == 6) && (cls_local_perp == 1 || cls_local_perp == 3) {
+                            // Student chair (oak stairs facing forward toward the blackboard!)
+                            let chair_facing = if along_x { "west" } else { "north" };
+                            world.set_block(x, y, z, &format!("minecraft:oak_stairs[facing={chair_facing},half=bottom]"));
+                        } else if in_floor_y == 1 && cls_local_p == room_span - 1 && cls_local_perp >= 1 && cls_local_perp <= 2 {
                             world.set_block_id(x, y, z, bookshelf_id);
-                        } else if cfg.buildings.interior_lighting && !cfg.post_war.enabled && in_floor_y == level_h - 1 && cls_local_p.rem_euclid(4) == 2 && cls_local_perp.rem_euclid(4) == 2 {
+                        } else if cfg.buildings.interior_lighting && !cfg.post_war.enabled && in_floor_y == level_h - 1 && cls_local_p == 4 && cls_local_perp == 2 {
                             world.set_block_id(x, y, z, hanging_lantern_id);
                         } else {
                             world.set_block_id(x, y, z, air_id);
@@ -3623,14 +3695,35 @@ pub fn build_buildings(
                 (cx, (z0 + z1) / 2)
             };
 
-            // Pick an accessible interior cell `(lx, lz)` adjacent to a solid wall `(wx, wz)` (allows replacing minor furniture on narrow 5-wide wings!)
+            // Pick an accessible interior cell `(lx, lz)` strictly >= 2 blocks inside the roof perimeter
+            // so the roof hatch NEVER slices through or floats above the parapet!
+            let is_deep_interior = |px: i32, pz: i32| -> bool {
+                for ox in -2i32..=2 {
+                    for oz in -2i32..=2 {
+                        if !is_in(px + ox, pz + oz) {
+                            return false;
+                        }
+                    }
+                }
+                true
+            };
             let mut best_ladder: Option<(i32, i32, i32, i32, &'static str, i32)> = None;
             for &(lx, lz) in &footprint {
                 if !is_interior_col(lx, lz) || ext_door_inner_cells.contains(&(lx, lz)) {
                     continue;
                 }
+                let deep_ok = is_deep_interior(lx, lz);
                 let cur_b = world.block_name(world.get_block_id(lx, top_floor_base + 1, lz));
                 if cur_b.ends_with("_door") || cur_b.ends_with("_stairs") {
+                    continue;
+                }
+                // Never place a ladder shaft on a staircase landing!
+                let near_stair_landing = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)].iter().any(|&(sx, sz)| {
+                    (-1..=1).any(|dy_s| {
+                        world.block_name(world.get_block_id(lx + sx, top_floor_base + dy_s, lz + sz)).ends_with("_stairs")
+                    })
+                });
+                if near_stair_landing {
                     continue;
                 }
                 let is_pure_air = cur_b == "minecraft:air" || cur_b.ends_with("_carpet");
@@ -3659,6 +3752,7 @@ pub fn build_buildings(
                         && !wb2.ends_with("_door");
                     let dist_c = (lx - pref_x).abs() + (lz - pref_z).abs();
                     let score = dist_c
+                        + if deep_ok { 0 } else { 500 }
                         + if is_pure_air { 0 } else { 40 }
                         + if is_existing_wall { 0 } else { 60 };
                     if best_ladder.map_or(true, |(_, _, _, _, _, bs)| score < bs) {
@@ -3668,14 +3762,38 @@ pub fn build_buildings(
             }
 
             if let Some((lx, lz, wx, wz, lfacing, _)) = best_ladder {
-                let (roof_top_y, _) = world.highest_solid_y(lx, lz);
-                let shaft_top = roof_top_y.max(top_y + 1).min(315);
+                // Use the exact roof deck level (`top_y + 1` for flat roofs), NEVER parapet/rail/spire height above it!
+                let roof_deck_y = if resolved_roof == "flat" {
+                    (top_y + 1).min(315)
+                } else {
+                    let mut ry = (top_y + 1).min(315);
+                    for yy in (top_y + 1)..=(top_y + 14).min(315) {
+                        let bnm = world.block_name(world.get_block_id(lx, yy, lz));
+                        if bnm != "minecraft:air"
+                            && !bnm.ends_with("_fence")
+                            && !bnm.ends_with("_wall")
+                            && !bnm.ends_with("_slab")
+                            && !bnm.contains("lantern")
+                            && !bnm.contains("end_rod")
+                        {
+                            let solid_nbrs = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)]
+                                .iter()
+                                .filter(|&&(dx, dz)| world.get_block_id(lx + dx, yy, lz + dz) != 0)
+                                .count();
+                            if solid_nbrs >= 2 {
+                                ry = yy;
+                            }
+                        }
+                    }
+                    ry
+                };
                 let ladder_id = world.intern_block(&format!("minecraft:ladder[facing={lfacing},waterlogged=false]"));
+                // Flush CLOSED wooden trapdoor right IN the roof deck slab (`half=bottom,open=false`)!
                 let trap_id = world.intern_block(&format!(
                     "minecraft:spruce_trapdoor[facing={lfacing},half=bottom,open=false,powered=false,waterlogged=false]"
                 ));
-                for yy in ladder_from_y..=shaft_top {
-                    // Ensure solid support backing behind every single rung of the wooden ladder!
+                // Stop BOTH ladder and backing pillar at `roof_deck_y - 1` so NOTHING pokes above the roof!
+                for yy in ladder_from_y..roof_deck_y {
                     let back_id = world.get_block_id(wx, yy, wz);
                     let back_nm = world.block_name(back_id);
                     if back_id == 0
@@ -3689,9 +3807,16 @@ pub fn build_buildings(
                     }
                     world.set_block_id(lx, yy, lz, ladder_id);
                 }
-                if shaft_top + 1 <= 317 {
-                    world.set_block_id(lx, shaft_top + 1, lz, trap_id);
+                world.set_block_id(lx, roof_deck_y, lz, trap_id);
+                // Ensure the trapdoor sits flush surrounded by solid roof deck on all 4 sides
+                for (dx, dz) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                    if is_in(lx + dx, lz + dz) && world.get_block_id(lx + dx, roof_deck_y, lz + dz) == 0 {
+                        world.set_block_id(lx + dx, roof_deck_y, lz + dz, roof_id);
+                    }
                 }
+                // Clear headroom strictly above the flush roof hatch
+                world.set_block_id(lx, roof_deck_y + 1, lz, air_id);
+                world.set_block_id(lx, roof_deck_y + 2, lz, air_id);
             }
         }
 

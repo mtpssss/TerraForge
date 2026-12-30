@@ -155,6 +155,24 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
 
     // Track every road pixel so streetlights, trees & bushes NEVER spawn on a road or intersection!
     let mut road_deck_mask = vec![false; world.width * world.length];
+    let mut parking_mask = vec![false; world.width * world.length];
+    for lu in &osm.landuses {
+        if lu.kind != "parking" || lu.polygon.len() < 3 {
+            continue;
+        }
+        let (pmin_x, pmin_z, pmax_x, pmax_z) = crate::builders::polygon_bbox(&lu.polygon);
+        let px0 = (pmin_x.floor() as i32).max(0);
+        let pz0 = (pmin_z.floor() as i32).max(0);
+        let px1 = (pmax_x.ceil() as i32).min(world.width as i32 - 1);
+        let pz1 = (pmax_z.ceil() as i32).min(world.length as i32 - 1);
+        for pz in pz0..=pz1 {
+            for px in px0..=px1 {
+                if crate::builders::point_in_polygon(px as f64 + 0.5, pz as f64 + 0.5, &lu.polygon) {
+                    parking_mask[pz as usize * world.width + px as usize] = true;
+                }
+            }
+        }
+    }
     let mut lamp_candidates: Vec<(i32, i32, bool)> = Vec::new(); // (x, z, is_highway)
     let mut bridge_rail_cells: std::collections::HashSet<(i32, i32, i32)> =
         std::collections::HashSet::new();
@@ -390,7 +408,12 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                         world.set_block_id(x, road_y + 5, z, pillar_id);
                     }
 
+                    let in_parking = parking_mask[z as usize * world.width + x as usize];
                     if d <= half_w {
+                        // Never stamp bright concrete sidewalks/footways or curbs down the middle of an open parking lot!
+                        if in_parking && matches!(style, RoadStyle::Footway | RoadStyle::Trail) {
+                            continue;
+                        }
                         let along = (px - ax) * ux + (pz - az) * uz;
                         let h = hash2d(x, z, cfg.seed);
                         let is_crosswalk = cfg.roads.crosswalks
@@ -618,9 +641,9 @@ pub fn build_roads(world: &mut VoxelWorld, osm: &OsmData, cfg: &GenerationConfig
                             bridge_rail_cells.insert((x, road_y + 1, z));
                         }
                     } else if has_sidewalk {
-                        // CRITICAL: NEVER overwrite an intersecting road's asphalt deck with a sidewalk or curb!
-                        // Keeps T-junctions & 4-way intersections 100% open continuous asphalt!
-                        if road_deck_mask[z as usize * world.width + x as usize] {
+                        // CRITICAL: NEVER overwrite an intersecting road's asphalt deck OR draw sidewalks/curbs inside a parking lot!
+                        let mask_idx = z as usize * world.width + x as usize;
+                        if road_deck_mask[mask_idx] || parking_mask[mask_idx] {
                             continue;
                         }
                         let is_curb = cfg.roads.curbs && d <= half_w + 0.65;

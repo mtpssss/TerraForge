@@ -144,7 +144,7 @@ fn run(config_path: &Path) -> Result<(), String> {
         .connect_timeout(Duration::from_secs(8))
         .tcp_nodelay(true)
         .pool_max_idle_per_host(4)
-        .user_agent("TerraForge-Obsidian/1.9.1 (Minecraft Real World Generator)")
+        .user_agent("TerraForge-Obsidian/1.9.2 (Minecraft Real World Generator)")
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -882,7 +882,7 @@ fn main() {
         std::process::exit(1);
     }
     if args[1] == "--version" {
-        println!("geo-core 1.9.1");
+        println!("geo-core 1.9.2");
         return;
     }
     let config_path = Path::new(&args[1]);
