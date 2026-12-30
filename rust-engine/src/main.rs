@@ -144,7 +144,7 @@ fn run(config_path: &Path) -> Result<(), String> {
         .connect_timeout(Duration::from_secs(8))
         .tcp_nodelay(true)
         .pool_max_idle_per_host(4)
-        .user_agent("TerraForge-Obsidian/1.9.0 (Minecraft Real World Generator)")
+        .user_agent("TerraForge-Obsidian/1.9.1 (Minecraft Real World Generator)")
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -614,6 +614,21 @@ fn sanitize_world_integrity(world: &mut VoxelWorld) {
                             }
 
                             let facing = extract_prop(&raw, "facing").unwrap_or_else(|| "north".to_string());
+                            let (fdx, fdz) = match facing.as_str() {
+                                "north" => (0, -1),
+                                "south" => (0, 1),
+                                "east" => (1, 0),
+                                _ => (-1, 0),
+                            };
+                            // Trim any overhanging tree leaves right in front of (1..2 blocks) / behind doorways!
+                            for sgn in [-1i32, 1i32, 2i32] {
+                                for dy_l in 0..=2 {
+                                    let lid = world.get_block_id(x + fdx * sgn, y + dy_l, z + fdz * sgn);
+                                    if world.block_name(lid).contains("_leaves") {
+                                        to_clear.push((x + fdx * sgn, y + dy_l, z + fdz * sgn));
+                                    }
+                                }
+                            }
                             let lat_dirs = if facing == "north" || facing == "south" {
                                 [(-1, 0), (1, 0)]
                             } else {
@@ -705,35 +720,68 @@ fn sanitize_world_integrity(world: &mut VoxelWorld) {
                                 to_clear.push((x, y, z));
                             }
                         }
-                    } else if (base == "minecraft:stone_brick_stairs" || base == "minecraft:smooth_quartz_stairs")
+                    } else if (base == "minecraft:stone_brick_stairs"
+                        || base == "minecraft:smooth_quartz_stairs"
+                        || base == "minecraft:oak_stairs")
                         && !raw.contains("half=top")
                     {
-                        // Protect interior stairwell 2-block headroom against adjacent building:part window-sill/wall overlaps!
-                        for dy_chk in 1..=2 {
-                            let ab_id = world.get_block_id(x, y + dy_chk, z);
-                            if ab_id != 0 {
-                                let ab_nm = world.block_name(ab_id);
-                                let ab_base = ab_nm.split('[').next().unwrap_or(ab_nm);
-                                if ab_base.ends_with("_slab")
-                                    || ab_base.ends_with("_concrete")
-                                    || ab_base.ends_with("_terracotta")
-                                    || ab_base.ends_with("_bricks")
-                                    || ab_base.ends_with("_tiles")
-                                    || ab_base == "minecraft:bricks"
-                                    || ab_base == "minecraft:stone_bricks"
-                                    || ab_base.contains("glass")
-                                {
-                                    // Confirm there is another room/flight or roof above (interior stair, not outdoor bench)
-                                    let mut has_upper_structure = false;
-                                    for udy in 3..=10 {
-                                        let uid = world.get_block_id(x, y + udy, z);
-                                        if uid != 0 && !world.block_name(uid).contains("_leaves") {
-                                            has_upper_structure = true;
-                                            break;
-                                        }
-                                    }
-                                    if has_upper_structure {
+                        // Confirm there is another room/flight or roof above (interior stair, not outdoor bench)
+                        let mut has_upper_structure = false;
+                        for udy in 3..=10 {
+                            let uid = world.get_block_id(x, y + udy, z);
+                            if uid != 0 && !world.block_name(uid).contains("_leaves") {
+                                has_upper_structure = true;
+                                break;
+                            }
+                        }
+                        if has_upper_structure {
+                            // 1. Protect 2-block headroom above stair against adjacent building:part window-sill/wall overlaps!
+                            for dy_chk in 1..=2 {
+                                let ab_id = world.get_block_id(x, y + dy_chk, z);
+                                if ab_id != 0 {
+                                    let ab_nm = world.block_name(ab_id);
+                                    let ab_base = ab_nm.split('[').next().unwrap_or(ab_nm);
+                                    if ab_base.ends_with("_slab")
+                                        || ab_base.ends_with("_concrete")
+                                        || ab_base.ends_with("_terracotta")
+                                        || ab_base.ends_with("_bricks")
+                                        || ab_base.ends_with("_tiles")
+                                        || ab_base == "minecraft:bricks"
+                                        || ab_base == "minecraft:stone_bricks"
+                                        || ab_base.contains("glass")
+                                    {
                                         to_clear.push((x, y + dy_chk, z));
+                                    }
+                                }
+                            }
+                            // 2. If this is the top stair of a rising flight (stair behind at y-1, no stair ahead at y+1),
+                            // guarantee the top landing cell 1 step forward wasn't bricked over by an overlapping building:part!
+                            if let Some(sfacing) = extract_prop(&raw, "facing") {
+                                let (sfx, sfz) = match sfacing.as_str() {
+                                    "north" => (0, -1),
+                                    "south" => (0, 1),
+                                    "east" => (1, 0),
+                                    _ => (-1, 0),
+                                };
+                                let prev_nm = world.block_name(world.get_block_id(x - sfx, y - 1, z - sfz));
+                                let next_up_nm = world.block_name(world.get_block_id(x + sfx, y + 1, z + sfz));
+                                if prev_nm.contains("_stairs") && !next_up_nm.contains("_stairs") {
+                                    // Check that (x+sfx, z+sfz) is also inside a building (has structure above y+3..y+10)
+                                    let fwd_inside = (3..=10).any(|udy| {
+                                        let uid = world.get_block_id(x + sfx, y + udy, z + sfz);
+                                        uid != 0 && !world.block_name(uid).contains("_leaves")
+                                    });
+                                    if fwd_inside {
+                                        if world.get_block_id(x + sfx, y, z + sfz) == 0 {
+                                            bank_seals.push((x + sfx, y, z + sfz, stone_bricks_id));
+                                        }
+                                        for ldy in 1..=2 {
+                                            let lid = world.get_block_id(x + sfx, y + ldy, z + sfz);
+                                            let lnm = world.block_name(lid);
+                                            if lid != 0 && !lnm.ends_with("_door") && !lnm.contains("ladder") {
+                                                to_clear.push((x + sfx, y + ldy, z + sfz));
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -742,6 +790,29 @@ fn sanitize_world_integrity(world: &mut VoxelWorld) {
                         let below = world.get_block_id(x, y - 1, z);
                         let below_nm = world.block_name(below);
                         if below == 0 || below_nm.contains("water") || below_nm.contains("air") {
+                            to_clear.push((x, y, z));
+                        }
+                    } else if base == "minecraft:lantern" && raw.contains("hanging=true") {
+                        if world.get_block_id(x, y + 1, z) == 0 {
+                            to_clear.push((x, y, z));
+                        }
+                    } else if base == "minecraft:ladder" {
+                        let (bx, bz) = if raw.contains("facing=north") {
+                            (x, z + 1)
+                        } else if raw.contains("facing=south") {
+                            (x, z - 1)
+                        } else if raw.contains("facing=east") {
+                            (x - 1, z)
+                        } else {
+                            (x + 1, z)
+                        };
+                        let back_id = world.get_block_id(bx, y, bz);
+                        let back_nm = world.block_name(back_id);
+                        if back_id == 0
+                            || back_nm.contains("water")
+                            || back_nm.contains("_door")
+                            || back_nm.contains("glass")
+                        {
                             to_clear.push((x, y, z));
                         }
                     } else if base.ends_with("_wall_sign") {
@@ -811,7 +882,7 @@ fn main() {
         std::process::exit(1);
     }
     if args[1] == "--version" {
-        println!("geo-core 1.9.0");
+        println!("geo-core 1.9.1");
         return;
     }
     let config_path = Path::new(&args[1]);
