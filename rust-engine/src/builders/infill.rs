@@ -169,8 +169,8 @@ pub fn synthesize_missing_buildings(
             continue;
         }
         let (_, ux, uz) = nearest_road_dir(osm, poi.x, poi.z);
-        let hl = 6.0 / scale;
-        let hw = 4.6 / scale;
+        let hl = (6.0 / scale).max(4.0);
+        let hw = (5.0 / scale).max(3.5);
         let poly = rotated_rect_bounds(poi.x, poi.z, ux, uz, -hl, hl, -hw, hw);
         let is_shop = matches!(
             poi.category.as_deref(),
@@ -707,8 +707,8 @@ pub fn synthesize_missing_buildings(
             if solidity < min_sol || aspect > 12.0 {
                 continue;
             }
-            // Reject tiny car/kiosk/road-island fragments (< 4.8m wide)
-            if obb_wid * scale < 4.8 || obb_len * scale < 5.5 {
+            // Reject tiny car/kiosk/road-island fragments & micro-boxes without real interior rooms!
+            if obb_wid * scale < 5.6 || obb_len * scale < 6.4 || obb_wid < 5.5 || obb_len < 6.0 {
                 continue;
             }
 
@@ -783,7 +783,7 @@ pub fn synthesize_missing_buildings(
                 "gabled"
             };
             let btype = if area_m2 < 46.0 {
-                "shed"
+                continue;
             } else if is_long_hall {
                 if matches!(roof_color.as_str(), "red" | "brown") {
                     "barn"

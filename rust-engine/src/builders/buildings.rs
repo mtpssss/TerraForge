@@ -1231,7 +1231,13 @@ pub fn build_buildings(
     let crafting_id = world.intern_block("minecraft:crafting_table");
     let furnace_id = world.intern_block("minecraft:furnace");
     let barrel_id = world.intern_block("minecraft:barrel");
-        let elevator_frame_id = world.intern_block("minecraft:iron_block");
+    let chest_id = world.intern_block("minecraft:chest");
+    let cobweb_id = world.intern_block("minecraft:cobweb");
+    let basement_stone_id = world.intern_block("minecraft:stone_bricks");
+    let basement_cobble_id = world.intern_block("minecraft:cobblestone");
+    let basement_cracked_id = world.intern_block("minecraft:cracked_stone_bricks");
+    let basement_rail_id = world.intern_block("minecraft:stone_brick_wall");
+    let elevator_frame_id = world.intern_block("minecraft:iron_block");
     let lobby_tile_alt_id = world.intern_block("minecraft:smooth_stone");
     let _stoop_slab_id = world.intern_block("minecraft:smooth_stone_slab");
     let planter_moss_id = world.intern_block("minecraft:moss_block");
@@ -1267,6 +1273,39 @@ pub fn build_buildings(
             }
         }
         if footprint.is_empty() {
+            continue;
+        }
+        // Reject tiny micro-buildings without real interior rooms (eliminates 3x3 / 4x4 blank boxes with dead-end porches!)
+        let fp_w_pre = (x1 - x0 + 1) as usize;
+        let fp_l_pre = (z1 - z0 + 1) as usize;
+        let mut inside_pre = vec![false; fp_w_pre * fp_l_pre];
+        for &(px, pz) in &footprint {
+            inside_pre[(pz - z0) as usize * fp_w_pre + (px - x0) as usize] = true;
+        }
+        let mut interior_count = 0usize;
+        for &(px, pz) in &footprint {
+            if px > x0 && px < x1 && pz > z0 && pz < z1 {
+                let lx_p = (px - x0) as usize;
+                let lz_p = (pz - z0) as usize;
+                if inside_pre[lz_p * fp_w_pre + (lx_p - 1)]
+                    && inside_pre[lz_p * fp_w_pre + (lx_p + 1)]
+                    && inside_pre[(lz_p - 1) * fp_w_pre + lx_p]
+                    && inside_pre[(lz_p + 1) * fp_w_pre + lx_p]
+                {
+                    interior_count += 1;
+                }
+            }
+        }
+        let is_pre_church = matches!(b.building_type.as_str(), "church" | "cathedral" | "chapel");
+        let is_pre_utility = matches!(
+            b.building_type.as_str(),
+            "shed" | "hut" | "kiosk" | "transformer" | "substation" | "transformer_tower" | "utility" | "service" | "roof" | "carport"
+        );
+        if !b.is_part && !is_pre_church {
+            if fp_w_pre < 5 || fp_l_pre < 5 || footprint.len() < 20 || interior_count < 6 || (is_pre_utility && interior_count < 9) {
+                continue;
+            }
+        } else if b.is_part && !is_pre_church && (footprint.len() < 9 || interior_count == 0) {
             continue;
         }
         elevs.sort_unstable();
@@ -3717,10 +3756,10 @@ pub fn build_buildings(
                 if cur_b.ends_with("_door") || cur_b.ends_with("_stairs") {
                     continue;
                 }
-                // Never place a ladder shaft on a staircase landing!
+                // Never place a ladder shaft on a staircase landing on ANY floor!
                 let near_stair_landing = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)].iter().any(|&(sx, sz)| {
-                    (-1..=1).any(|dy_s| {
-                        world.block_name(world.get_block_id(lx + sx, top_floor_base + dy_s, lz + sz)).ends_with("_stairs")
+                    (ladder_from_y.saturating_sub(2)..=top_y + 1).any(|yy_s| {
+                        world.block_name(world.get_block_id(lx + sx, yy_s, lz + sz)).ends_with("_stairs")
                     })
                 });
                 if near_stair_landing {
@@ -3817,6 +3856,282 @@ pub fn build_buildings(
                 // Clear headroom strictly above the flush roof hatch
                 world.set_block_id(lx, roof_deck_y + 1, lz, air_id);
                 world.set_block_id(lx, roof_deck_y + 2, lz, air_id);
+            }
+        }
+
+        // Exterior-access Underground Basement (`подвал со входом снаружи / приямок`) on ~35% of eligible houses & apartments!
+        let wants_basement = cfg.buildings.interiors
+            && is_full_mode
+            && !b.is_part
+            && !is_retail
+            && !is_church
+            && !is_school
+            && !is_windowless
+            && interior_count >= 20
+            && min_y_off == 0
+            && base_y >= -52
+            && (hash2d(b.id as i32, (b.id >> 16) as i32, cfg.seed.wrapping_add(777)) % 100 < 35);
+
+        if wants_basement {
+            let b_floor_y = start_y - 4;
+            let b_ceil_y = start_y - 1;
+            let is_blocked_surface = |nm: &str| -> bool {
+                let base_nm = nm.split('[').next().unwrap_or(nm);
+                base_nm.contains("water")
+                    || base_nm.contains("lava")
+                    || base_nm == "minecraft:rail"
+                    || base_nm == "minecraft:gray_concrete"
+                    || base_nm == "minecraft:gray_terracotta"
+                    || base_nm == "minecraft:cyan_terracotta"
+                    || base_nm == "minecraft:polished_blackstone"
+                    || base_nm == "minecraft:white_concrete"
+                    || base_nm == "minecraft:yellow_concrete"
+            };
+
+            let mut basement_entry: Option<(i32, i32, i32, i32, &'static str, i32)> = None;
+            let mut best_be_score = i32::MAX;
+            for &(bx, bz) in &footprint {
+                let ow = !is_in(bx - 1, bz);
+                let oe = !is_in(bx + 1, bz);
+                let on = !is_in(bx, bz - 1);
+                let os = !is_in(bx, bz + 1);
+                if (ow as u8 + oe as u8 + on as u8 + os as u8) != 1 {
+                    continue;
+                }
+                let (bnx, bnz, out_facing) = if os {
+                    (0, 1, "south")
+                } else if on {
+                    (0, -1, "north")
+                } else if oe {
+                    (1, 0, "east")
+                } else {
+                    (-1, 0, "west")
+                };
+                if !is_interior_col(bx - bnx, bz - bnz) {
+                    continue;
+                }
+                // Keep well clear of main entrance(s) so basement pit never overlaps the front porch!
+                let too_close_to_door = [door_pos, second_door_pos]
+                    .into_iter()
+                    .flatten()
+                    .chain(extra_door_positions.iter().copied())
+                    .any(|(dx, dz)| (bx - dx).abs() + (bz - dz).abs() < 5);
+                if too_close_to_door {
+                    continue;
+                }
+                let tx = -bnz;
+                let tz = bnx;
+                if !is_in(bx + tx, bz + tz) || !is_in(bx - tx, bz - tz) {
+                    continue;
+                }
+                let probe_x = bx + bnx * 2;
+                let probe_z = bz + bnz * 2;
+                if !world.in_bounds_xz(probe_x, probe_z) {
+                    continue;
+                }
+                let raw_top_sy = world.get_surface_y(probe_x, probe_z).max(start_y - 1);
+                let rise_needed = (raw_top_sy - b_floor_y).max(2);
+                if rise_needed > 6 {
+                    continue;
+                }
+                let total_d = 1 + rise_needed;
+                let mut trench_ok = true;
+                let mut max_trench_sy = raw_top_sy;
+                for dd in 1..=(total_d + 1) {
+                    for side in -1i32..=1 {
+                        let px = bx + bnx * dd + tx * side;
+                        let pz = bz + bnz * dd + tz * side;
+                        if !world.in_bounds_xz(px, pz) || !world.is_clipped_in(px, pz) || is_in(px, pz) {
+                            trench_ok = false;
+                            break;
+                        }
+                        let psy = world.get_surface_y(px, pz);
+                        if side == 0 && psy > max_trench_sy {
+                            max_trench_sy = psy;
+                        }
+                        let pnm = world.block_name(world.get_block_id(px, psy, pz));
+                        if is_blocked_surface(pnm) {
+                            trench_ok = false;
+                            break;
+                        }
+                        if !is_passable_flora(world, px, psy + 1, pz)
+                            || !is_passable_flora(world, px, psy + 2, pz)
+                        {
+                            trench_ok = false;
+                            break;
+                        }
+                        // Ensure no OTHER building footprint overlaps the basement stairwell trench!
+                        let hits_other_bldg = osm.buildings.iter().any(|ob| {
+                            if ob.id == b.id {
+                                return false;
+                            }
+                            let (omin_x, omin_z, omax_x, omax_z) = polygon_bbox(&ob.polygon);
+                            let pf_x = px as f64 + 0.5;
+                            let pf_z = pz as f64 + 0.5;
+                            pf_x >= omin_x - 1.0 && pf_x <= omax_x + 1.0 && pf_z >= omin_z - 1.0 && pf_z <= omax_z + 1.0
+                                && point_in_polygon(pf_x, pf_z, &ob.polygon)
+                        });
+                        if hits_other_bldg {
+                            trench_ok = false;
+                            break;
+                        }
+                        for wy in (b_floor_y..=psy).rev() {
+                            if world.block_name(world.get_block_id(px, wy, pz)).contains("water") {
+                                trench_ok = false;
+                                break;
+                            }
+                        }
+                        if !trench_ok {
+                            break;
+                        }
+                    }
+                    if !trench_ok {
+                        break;
+                    }
+                }
+                if !trench_ok || max_trench_sy > raw_top_sy {
+                    continue;
+                }
+                let d_main = door_pos
+                    .map(|(dx, dz)| (bx - dx).abs() + (bz - dz).abs())
+                    .unwrap_or(10);
+                let score = (raw_top_sy - start_y).abs() * 10 - d_main.min(20);
+                if score < best_be_score {
+                    best_be_score = score;
+                    basement_entry = Some((bx, bz, bnx, bnz, out_facing, rise_needed));
+                }
+            }
+
+            if let Some((bx, bz, bnx, bnz, out_facing, rise_needed)) = basement_entry {
+                let b_entry_in = (bx - bnx, bz - bnz);
+                let tx = -bnz;
+                let tz = bnx;
+
+                // 1. Carve, line, and furnish the full underground basement room!
+                for &(fx, fz) in &footprint {
+                    let f_edge = !is_in(fx - 1, fz) || !is_in(fx + 1, fz) || !is_in(fx, fz - 1) || !is_in(fx, fz + 1);
+                    let h = hash2d(fx, fz, b.id.wrapping_add(313));
+                    let floor_mat = if h % 5 == 0 {
+                        basement_cracked_id
+                    } else if h % 3 == 0 {
+                        basement_cobble_id
+                    } else {
+                        basement_stone_id
+                    };
+                    world.set_block_id(fx, b_floor_y - 1, fz, basement_cobble_id);
+                    world.set_block_id(fx, b_floor_y, fz, floor_mat);
+                    if f_edge {
+                        for yy in (b_floor_y + 1)..=b_ceil_y {
+                            let wh = hash2d(fx, fz + yy, b.id);
+                            let w_mat = if wh % 4 == 0 {
+                                basement_cracked_id
+                            } else if wh % 3 == 0 {
+                                basement_cobble_id
+                            } else {
+                                basement_stone_id
+                            };
+                            world.set_block_id(fx, yy, fz, w_mat);
+                        }
+                    } else {
+                        let is_landing = (fx, fz) == b_entry_in;
+                        for yy in (b_floor_y + 1)..=b_ceil_y {
+                            if !is_landing && yy == b_ceil_y {
+                                if !cfg.post_war.enabled && (fx - x0 + fz - z0).rem_euclid(5) == 0 && (fx - x0).rem_euclid(2) == 0 {
+                                    world.set_block_id(fx, yy, fz, hanging_lantern_id);
+                                } else if h % 19 == 0 {
+                                    world.set_block_id(fx, yy, fz, cobweb_id);
+                                } else {
+                                    world.set_block_id(fx, yy, fz, air_id);
+                                }
+                            } else if !is_landing && yy == b_floor_y + 1 {
+                                let near_b_wall = !is_interior_col(fx, fz);
+                                if near_b_wall && h % 5 == 0 {
+                                    let prop = match h % 4 {
+                                        0 => barrel_id,
+                                        1 => chest_id,
+                                        2 => furnace_id,
+                                        _ => crafting_id,
+                                    };
+                                    world.set_block_id(fx, yy, fz, prop);
+                                } else if near_b_wall && h % 13 == 0 {
+                                    world.set_block_id(fx, yy, fz, bookshelf_id);
+                                } else {
+                                    world.set_block_id(fx, yy, fz, air_id);
+                                }
+                            } else {
+                                world.set_block_id(fx, yy, fz, air_id);
+                            }
+                        }
+                    }
+                }
+
+                // 2. Mount solid wooden basement door opening onto the exterior stairwell landing
+                let b_door_lo = format!("minecraft:spruce_door[facing={out_facing},half=lower,hinge=left]");
+                let b_door_hi = format!("minecraft:spruce_door[facing={out_facing},half=upper,hinge=left]");
+                world.set_block(bx, b_floor_y + 1, bz, &b_door_lo);
+                world.set_block(bx, b_floor_y + 2, bz, &b_door_hi);
+                world.set_block_id(bx, b_ceil_y, bz, basement_stone_id);
+                placed_doors.push((bx, b_floor_y + 1, bz, bnx, bnz, basement_stone_id));
+
+                // 3. Carve exterior stairwell pit (`приямок`) with descending stone-brick stairs & retaining walls!
+                let stair_out_id = world.intern_block(&format!(
+                    "minecraft:stone_brick_stairs[facing={out_facing},half=bottom]"
+                ));
+                let total_d = 1 + rise_needed;
+                for dd in 1..=total_d {
+                    let cx_p = bx + bnx * dd;
+                    let cz_p = bz + bnz * dd;
+                    let local_sy = world.get_surface_y(cx_p, cz_p);
+                    let clear_top = local_sy.max(start_y) + 2;
+                    let step_y = if dd == 1 {
+                        b_floor_y
+                    } else {
+                        b_floor_y + (dd - 1)
+                    };
+                    world.set_block_id(cx_p, step_y - 1, cz_p, basement_cobble_id);
+                    if dd == 1 {
+                        world.set_block_id(cx_p, step_y, cz_p, basement_stone_id);
+                    } else {
+                        for fy in b_floor_y..step_y {
+                            world.set_block_id(cx_p, fy, cz_p, basement_cobble_id);
+                        }
+                        world.set_block_id(cx_p, step_y, cz_p, stair_out_id);
+                    }
+                    for cy in (step_y + 1)..=clear_top {
+                        world.set_block_id(cx_p, cy, cz_p, air_id);
+                    }
+                    for side in [-1i32, 1i32] {
+                        let wx = cx_p + tx * side;
+                        let wz = cz_p + tz * side;
+                        let wsy = world.get_surface_y(wx, wz);
+                        for wy in b_floor_y..=wsy {
+                            let w_mat = if (wx + wz + wy) % 3 == 0 {
+                                basement_cobble_id
+                            } else {
+                                basement_stone_id
+                            };
+                            world.set_block_id(wx, wy, wz, w_mat);
+                        }
+                        if dd == 1 && side == 1 && !cfg.post_war.enabled {
+                            // Standing lantern marking the basement entrance clearly from the street!
+                            world.set_block_id(wx, wsy + 1, wz, lantern_id);
+                        } else if dd < total_d {
+                            world.set_block_id(wx, wsy + 1, wz, basement_rail_id);
+                        }
+                    }
+                }
+                // Flat clear landing right at the top of the exterior basement stairs (flush with final stair top!)
+                let top_x = bx + bnx * (total_d + 1);
+                let top_z = bz + bnz * (total_d + 1);
+                if world.in_bounds_xz(top_x, top_z) {
+                    let top_g = world.get_surface_y(top_x, top_z);
+                    let target_top = b_floor_y + rise_needed;
+                    for fy in top_g.min(target_top)..=target_top {
+                        world.set_block_id(top_x, fy, top_z, basement_stone_id);
+                    }
+                    world.set_block_id(top_x, target_top + 1, top_z, air_id);
+                    world.set_block_id(top_x, target_top + 2, top_z, air_id);
+                }
             }
         }
 
@@ -4031,6 +4346,23 @@ pub fn build_buildings(
                 let up_base = up.split('[').next().unwrap_or(up);
                 if up_base.ends_with("_door") {
                     world.set_block_id(x, y + 1, z, fallback_wall_id);
+                }
+            }
+            // Remove any orphaned stoop stairs/awnings directly outside a sealed door so no dead-end porch leads into a blank wall!
+            for s_d in 1..=2i32 {
+                let px = x + dx * s_d;
+                let pz = z + dz * s_d;
+                if world.in_bounds(px, y - 1, pz) {
+                    let st_nm = world.block_name(world.get_block_id(px, y - 1, pz));
+                    if st_nm.contains("stone_brick_stairs") {
+                        world.set_block_id(px, y - 1, pz, 0);
+                    }
+                }
+                if world.in_bounds(px, y + 2, pz) {
+                    let awn_nm = world.block_name(world.get_block_id(px, y + 2, pz));
+                    if awn_nm.ends_with("_slab") || awn_nm.ends_with("_wool") {
+                        world.set_block_id(px, y + 2, pz, 0);
+                    }
                 }
             }
         } else {

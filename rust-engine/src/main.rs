@@ -144,7 +144,7 @@ fn run(config_path: &Path) -> Result<(), String> {
         .connect_timeout(Duration::from_secs(8))
         .tcp_nodelay(true)
         .pool_max_idle_per_host(4)
-        .user_agent("TerraForge-Obsidian/1.9.2 (Minecraft Real World Generator)")
+        .user_agent("TerraForge-Obsidian/1.9.3 (Minecraft Real World Generator)")
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -746,8 +746,14 @@ fn sanitize_world_integrity(world: &mut VoxelWorld) {
                                         || ab_base.ends_with("_terracotta")
                                         || ab_base.ends_with("_bricks")
                                         || ab_base.ends_with("_tiles")
+                                        || ab_base.ends_with("_log")
+                                        || ab_base.ends_with("_wall")
+                                        || ab_base.ends_with("_planks")
+                                        || ab_base.ends_with("_leaves")
                                         || ab_base == "minecraft:bricks"
                                         || ab_base == "minecraft:stone_bricks"
+                                        || ab_base == "minecraft:polished_andesite"
+                                        || ab_base == "minecraft:polished_blackstone"
                                         || ab_base.contains("glass")
                                     {
                                         to_clear.push((x, y + dy_chk, z));
@@ -882,7 +888,7 @@ fn main() {
         std::process::exit(1);
     }
     if args[1] == "--version" {
-        println!("geo-core 1.9.2");
+        println!("geo-core 1.9.3");
         return;
     }
     let config_path = Path::new(&args[1]);
